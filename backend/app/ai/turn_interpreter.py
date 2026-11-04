@@ -53,6 +53,13 @@ class TurnInterpreter:
         active_mode = mode or (context.current_mode if context else Mode.STUDENT)
         curr_q = current_question or (context.current_question if context else None)
 
+        # FAST PATH: Instant deterministic intent parsing (<0.1ms) in production (Groq)
+        from backend.app.ai.providers.mock_provider import MockLLMProvider
+        if not isinstance(self.provider, MockLLMProvider):
+            fast_result = self._defensive_fallback(raw_msg, active_mode, curr_q)
+            if fast_result.intent != TurnIntent.UNKNOWN:
+                return fast_result
+
         prompt = build_turn_interpretation_prompt(
             user_message=raw_msg,
             context=context,

@@ -292,14 +292,16 @@ export function InputArea({
     }
 
     const msg = content.trim();
+    // Optimistically clear input immediately for instant responsiveness
+    setContent("");
+    if (textareaRef.current) {
+      textareaRef.current.style.height = "auto";
+    }
     try {
       await onSendMessage(msg);
-      setContent("");
-      if (textareaRef.current) {
-        textareaRef.current.style.height = "auto";
-      }
     } catch (err) {
-      // Draft preserved in content!
+      // Restore draft on failure
+      setContent(msg);
     }
   };
 

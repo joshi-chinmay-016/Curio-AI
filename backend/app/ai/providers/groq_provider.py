@@ -104,8 +104,13 @@ class GroqLLMProvider(BaseLLMProvider):
                     timeout=self.timeout,
                 )
             except Exception as e_rf:
-                # If json_object response_format failed (e.g. 400 Bad Request / json_validate_failed), retry without it
-                if "json_validate_failed" in str(e_rf) or "BadRequestError" in type(e_rf).__name__:
+                # If json_object response_format specifically failed validation, retry without it
+                err_str = str(e_rf).lower()
+                is_json_format_issue = (
+                    "json_validate_failed" in err_str
+                    or ("response_format" in err_str and "supported" in err_str)
+                )
+                if is_json_format_issue:
                     logger.info("Retrying structured generation without response_format constraint...")
                     response = self.client.chat.completions.create(
                         model=self.model,

@@ -15,18 +15,20 @@ class MessageRepository:
         obj_in: MessageCreate,
         commit: bool = True,
     ) -> Message:
+        import uuid
+        from datetime import datetime, timezone
         db_message = Message(
+            id=uuid.uuid4(),
             session_id=session_id,
             sender=sender,
             content=obj_in.content,
-            input_type=obj_in.input_type.value
+            input_type=obj_in.input_type.value,
+            created_at=datetime.now(timezone.utc),
         )
         db.add(db_message)
         if commit:
             db.commit()
             db.refresh(db_message)
-        else:
-            db.flush()
         return db_message
 
     def create_evaluation(
@@ -56,8 +58,6 @@ class MessageRepository:
         if commit:
             db.commit()
             db.refresh(db_eval)
-        else:
-            db.flush()
         return db_eval
 
     def list_by_session(self, db: SQLAlchemySession, session_id: UUID) -> List[Message]:

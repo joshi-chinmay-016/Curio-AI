@@ -37,8 +37,6 @@ class TeacherInterventionRepository:
         if commit:
             db.commit()
             db.refresh(intervention)
-        else:
-            db.flush()
         return intervention
 
     def get_latest_open_by_session(

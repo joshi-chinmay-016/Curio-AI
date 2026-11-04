@@ -489,7 +489,7 @@ export class LocalSessionRepository implements SessionRepository {
     // Attempt to enrich with backend guest AI endpoint if available
     try {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 6000);
+      const timeoutId = setTimeout(() => controller.abort(), 3500);
       const apiUrl = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000/api/v1";
       const isReadiness = session.currentMode === "TEACHER" && isReadinessOrTeachSignal(userMsgText);
       const isAnsweringVerif = session.currentMode === "TEACHER" && !isReadiness && !isQuestionOrTeachRequest(userMsgText);

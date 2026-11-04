@@ -33,8 +33,6 @@ class TurnAssessmentRepository:
         if commit:
             db.commit()
             db.refresh(db_assessment)
-        else:
-            db.flush()
         return db_assessment
 
     def get_by_message_id(self, db: SQLAlchemySession, message_id: UUID) -> Optional[TurnAssessment]:

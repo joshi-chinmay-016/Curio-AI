@@ -117,8 +117,8 @@ def test_groq_provider_client_initialization(mock_groq_cls):
 
     mock_groq_cls.assert_called_once_with(
         api_key="gsk_mock_secret_key_12345",
-        timeout=30.0,
-        max_retries=2,
+        timeout=settings.GROQ_TIMEOUT_SECONDS,
+        max_retries=settings.GROQ_MAX_RETRIES,
     )
 
 

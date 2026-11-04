@@ -918,8 +918,10 @@ class ChatService:
 
             # 5h. Single cohesive commit for the complete conversational turn
             db.commit()
-            db.refresh(user_msg)
-            db.refresh(ai_msg)
+            if not getattr(user_msg, "created_at", None):
+                db.refresh(user_msg)
+            if not getattr(ai_msg, "created_at", None):
+                db.refresh(ai_msg)
         except Exception as e:
             db.rollback()
             logger.exception("Transaction failed in send_message, rolling back turn: %s", e)

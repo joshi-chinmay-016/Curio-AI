@@ -86,7 +86,22 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     const { activeSession, messages } = get();
     if (!activeSession) return;
 
-    set({ isLoading: true, error: null });
+    const optId = 'opt_' + Date.now();
+    const optimisticUserMessage = {
+      message_id: optId,
+      session_id: activeSession.id,
+      sender: 'USER' as const,
+      content,
+      input_type: 'TEXT' as const,
+      created_at: new Date().toISOString()
+    };
+
+    set({
+      isLoading: true,
+      error: null,
+      messages: [...messages, optimisticUserMessage]
+    });
+
     try {
       const turnResponse = await api.sendMessage(activeSession.id, {
         content,
@@ -105,7 +120,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           active_concept: turnResponse.decision.active_concept,
           current_question_id: turnResponse.ai_message.message_id,
           interrupted_question_id: turnResponse.decision.should_restore_interrupted_question ? null : activeSession.state?.interrupted_question_id || null,
-          consecutive_strong_answers: activeSession.state?.consecutive_strong_answers || 0, // updated on server
+          consecutive_strong_answers: activeSession.state?.consecutive_strong_answers || 0,
           consecutive_weak_answers: activeSession.state?.consecutive_weak_answers || 0,
           unresolved_misconceptions: [
             ...(activeSession.state?.unresolved_misconceptions || []),
@@ -118,16 +133,22 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         }
       };
 
+      const cleanMessages = get().messages.filter(m => m.message_id !== optId);
       set({
         activeSession: updatedSession,
-        messages: [...messages, turnResponse.user_message, turnResponse.ai_message],
+        messages: [...cleanMessages, turnResponse.user_message, turnResponse.ai_message],
         isLoading: false
       });
 
-      // Refresh sidebar list
-      await get().fetchSessions();
+      // Refresh sidebar list in background
+      get().fetchSessions().catch(() => {});
     } catch (e: any) {
-      set({ error: e.message || 'Failed to send message', isLoading: false });
+      const cleanMessages = get().messages.filter(m => m.message_id !== optId);
+      set({
+        messages: cleanMessages,
+        error: e.message || 'Failed to send message',
+        isLoading: false
+      });
     }
   },
 
