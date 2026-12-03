@@ -63,6 +63,8 @@ export interface StoredSession {
   interruptedQuestion?: StoredQuestion;
   teacherIntervention?: StoredTeacherIntervention;
   injectedMistake?: InjectedMistakeState;
+  language?: string;
+  codeSwitching?: boolean;
   lastMistakeInjectedTurn?: number;
   consecutiveSuccesses: number;
   consecutiveFailures: number;

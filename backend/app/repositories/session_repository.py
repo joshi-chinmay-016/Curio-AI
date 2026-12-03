@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session as SQLAlchemySession
 from backend.app.models.session import Session, SessionState
 from backend.app.schemas.session import SessionCreate, SessionUpdate, SessionStateBase
 from backend.app.schemas.common import SessionStatus
+from backend.app.ai.languages import normalize_session_language
 
 class SessionRepository:
     def create(self, db: SQLAlchemySession, user_id: UUID, obj_in: SessionCreate) -> Session:
@@ -35,6 +36,8 @@ class SessionRepository:
             teacher_attempt_count=getattr(obj_in, "teacher_attempt_count", 0),
             teacher_intervention=getattr(obj_in, "teacher_intervention", None),
             concept_model=getattr(obj_in, "concept_model", None),
+            language=normalize_session_language(getattr(obj_in, "language", "en-IN")),
+            code_switching=bool(getattr(obj_in, "code_switching", False)),
         )
         db.add(db_state)
         db.commit()
@@ -111,6 +114,10 @@ class SessionRepository:
             db_session.source_type = obj_in.source_type.value if hasattr(obj_in.source_type, "value") else str(obj_in.source_type)
         if "document_id" in obj_in.model_fields_set:
             db_session.document_id = obj_in.document_id
+        if getattr(obj_in, "language", None) is not None and db_session.state:
+            db_session.state.language = normalize_session_language(obj_in.language)
+        if getattr(obj_in, "code_switching", None) is not None and db_session.state:
+            db_session.state.code_switching = bool(obj_in.code_switching)
         db.add(db_session)
         db.commit()
         db.refresh(db_session)
@@ -125,7 +132,9 @@ class SessionRepository:
             return None
         return self.update(db, db_session, obj_in)
 
-    def update_state(self, db: SQLAlchemySession, session_id: UUID, state_in: SessionStateBase) -> SessionState:
+    def update_state(
+        self, db: SQLAlchemySession, session_id: UUID, state_in: SessionStateBase, commit: bool = True
+    ) -> SessionState:
         db_state = db.query(SessionState).filter(SessionState.session_id == session_id).first()
         if not db_state:
             db_state = SessionState(session_id=session_id)
@@ -293,9 +302,20 @@ class SessionRepository:
         elif isinstance(state_in, dict) and state_in.get("teacher_intervention") is not None:
             db_state.teacher_intervention = state_in["teacher_intervention"]
 
+        lang_val = _get_val("language")
+        if _is_explicit("language") and lang_val is not None:
+            db_state.language = normalize_session_language(lang_val)
+
+        cs_val = _get_val("code_switching")
+        if _is_explicit("code_switching") and cs_val is not None:
+            db_state.code_switching = bool(cs_val)
+
         db.add(db_state)
-        db.commit()
-        db.refresh(db_state)
+        if commit:
+            db.commit()
+            db.refresh(db_state)
+        else:
+            db.flush()
         return db_state
 
     def delete(self, db: SQLAlchemySession, id: UUID) -> bool:

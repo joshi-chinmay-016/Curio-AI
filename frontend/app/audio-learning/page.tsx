@@ -29,8 +29,10 @@ import { SessionSidebar } from "@/components/curio/session/SessionSidebar";
 import {
   AudioLearningMode,
   AudioSessionConfig,
+  AudioSessionLanguage,
   CharacterAnimationState,
   CharacterType,
+  SUPPORTED_AUDIO_LANGUAGES,
 } from "@/types/audioLearning";
 import { SessionSummary } from "@/types/history";
 import { speechService, sanitizeTextForSpeech } from "@/services/speechService";
@@ -59,6 +61,8 @@ function AudioLearningStage() {
   const [activeConcept, setActiveConcept] = useState<string>("");
   const [documentId, setDocumentId] = useState<string | undefined>();
   const [documentName, setDocumentName] = useState<string | undefined>();
+  const [language, setLanguage] = useState<AudioSessionLanguage>("en-IN");
+  const [codeSwitching, setCodeSwitching] = useState<boolean>(false);
 
   // Collapsible sidebar & mobile drawer state
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
@@ -153,9 +157,41 @@ function AudioLearningStage() {
     setIsBusyProcessing(false);
   }, [handleSpeechInterrupt]);
 
+  const buildOpeningGreeting = useCallback(
+    (selectedMode: AudioLearningMode, sessionTopic: string, lang: AudioSessionLanguage): string => {
+      if (selectedMode === "STUDENT") {
+        switch (lang) {
+          case "hi":
+            return `नमस्ते! मैं लियो हूँ। क्या आप मुझे ${sessionTopic} के बारे में सरल शब्दों में समझा सकते हैं, और यह क्यों महत्वपूर्ण है?`;
+          case "kn":
+            return `ನಮಸ್ಕಾರ! ನಾನು ಲಿಯೋ. ದಯವಿಟ್ಟು ನನಗೆ ${sessionTopic} ಬಗ್ಗೆ ಸರಳವಾಗಿ ವಿವರಿಸುತ್ತೀರಾ, ಮತ್ತು ಅದು ಏಕೆ ಮುಖ್ಯ?`;
+          case "ta":
+            return `வணக்கம்! நான் லியோ. ${sessionTopic} பற்றி எனக்கு எளிமையாக விளக்க முடியுமா, மேலும் இது ஏன் முக்கியம்?`;
+          case "te":
+            return `నమస్కారం! నేను లియోను. ${sessionTopic} గురించి నాకు సులభంగా వివరించగలరా, మరియు ఇది ఎందుకు ముఖ్యం?`;
+          default:
+            return `Hi! I'm Leo. Can you teach me about ${sessionTopic}? What is it in simple terms, and why does it matter?`;
+        }
+      }
+      switch (lang) {
+        case "hi":
+          return `${sessionTopic} पर आपकी परीक्षा में स्वागत है। कृपया ${sessionTopic} का मूल सिद्धांत स्पष्ट रूप से समझाएं और एक ठोस उदाहरण दें।`;
+        case "kn":
+          return `${sessionTopic} ಕುರಿತ ಪರೀಕ್ಷೆಗೆ ಸ್ವಾಗತ. ದಯವಿಟ್ಟು ${sessionTopic} ನ ಮೂಲ ತತ್ವವನ್ನು ಸ್ಪಷ್ಟವಾಗಿ ವಿವರಿಸಿ ಮತ್ತು ಒಂದು ಉದಾಹರಣೆ ನೀಡಿ.`;
+        case "ta":
+          return `${sessionTopic} பற்றிய தேர்விற்கு வரவேற்கிறோம். ${sessionTopic}-இன் அடிப்படை செயல்முறையைத் தெளிவாக விளக்கி ஒரு உதாரணம் தருகிறீர்களா?`;
+        case "te":
+          return `${sessionTopic} పరీక్షకు స్వాగతం. దయచేసి ${sessionTopic} యొక్క ప్రాథమిక సూత్రాన్ని స్పష్టంగా వివరించి ఒక ఉదాహరణ ఇవ్వండి.`;
+        default:
+          return `Welcome to the examination on ${sessionTopic}. Let us begin with the core invariants. Can you clearly state the fundamental mechanism of ${sessionTopic} and provide a concrete example?`;
+      }
+    },
+    []
+  );
+
   // Speak AI response aloud through ElevenLabs/speechService and synchronize character animation and live captions
   const speakAloud = useCallback(
-    (text: string, onDone?: () => void, epoch?: number) => {
+    (text: string, onDone?: () => void, epoch?: number, overrideLanguage?: AudioSessionLanguage) => {
       const activeEpoch = epoch ?? coordinatorRef.current.getTurnEpoch();
       if (!coordinatorRef.current.isEpochCurrent(activeEpoch)) {
         return;
@@ -173,6 +209,7 @@ function AudioLearningStage() {
 
       speechService.speak(msgId, cleanSpeech, {
         character: characterId,
+        language: overrideLanguage || language,
         onLoadingStart: () => {
           if (isMountedRef.current && coordinatorRef.current.isEpochCurrent(activeEpoch)) {
             coordinatorRef.current.beginGenerating(activeEpoch);
@@ -212,18 +249,21 @@ function AudioLearningStage() {
         },
       });
     },
-    [characterId, handleSpeechLoading, handleSpeechStart, handleSpeechBoundary, handleSpeechEnd, handleSpeechInterrupt]
+    [characterId, language, handleSpeechLoading, handleSpeechStart, handleSpeechBoundary, handleSpeechEnd, handleSpeechInterrupt]
   );
 
   // 1. Session Setup and Start
   const handleStartSession = async (config: AudioSessionConfig) => {
     setIsStartingSession(true);
     try {
+      const selectedLang: AudioSessionLanguage = config.language || "en-IN";
+      const selectedCS = Boolean(config.codeSwitching);
       const repo = getSessionRepository();
       const newSession = await repo.createSession(
         config.topic,
         config.sourceType,
-        config.documentId
+        config.documentId,
+        { language: selectedLang, codeSwitching: selectedCS }
       );
 
       coordinatorRef.current.reset();
@@ -237,6 +277,8 @@ function AudioLearningStage() {
       setTopic(config.topic);
       setDocumentId(config.documentId);
       setDocumentName(config.documentName);
+      setLanguage(selectedLang);
+      setCodeSwitching(selectedCS);
       setConsecutiveUnanswered(0);
       setTotalQuestions(1);
       setTotalAnswered(0);
@@ -244,18 +286,10 @@ function AudioLearningStage() {
       setHasEndedByProfessor(false);
       setTurnIndex(1);
 
-      if (config.mode === "STUDENT") {
-        const initialGreeting = `Hi! I'm Leo. Can you teach me about ${config.topic}? What is it in simple terms, and why does it matter?`;
-        setActiveConcept(config.topic);
-        setSessionPhase("conversation");
-        speakAloud(initialGreeting, undefined, startEpoch);
-      } else {
-        // Professor Mode
-        const initialQuestion = `Welcome to the examination on ${config.topic}. Let us begin with the core invariants. Can you clearly state the fundamental mechanism of ${config.topic} and provide a concrete example?`;
-        setActiveConcept(config.topic);
-        setSessionPhase("conversation");
-        speakAloud(initialQuestion, undefined, startEpoch);
-      }
+      const initialLine = buildOpeningGreeting(config.mode, config.topic, selectedLang);
+      setActiveConcept(config.topic);
+      setSessionPhase("conversation");
+      speakAloud(initialLine, undefined, startEpoch, selectedLang);
     } catch (err: any) {
       console.error("Failed to start audio session:", err);
       curioToast.error("INITIALIZATION FAILED", err.message || "Could not start audio session.");
@@ -279,7 +313,7 @@ function AudioLearningStage() {
         sessionId,
         spokenText.trim(),
         "VOICE",
-        { signal }
+        { signal, language, codeSwitching }
       );
 
       if (!isMountedRef.current || !coordinatorRef.current.isEpochCurrent(epoch)) {
@@ -374,7 +408,7 @@ function AudioLearningStage() {
         sessionId,
         "I do not know the answer to this question. Please move on to the next question.",
         "VOICE",
-        { signal }
+        { signal, language, codeSwitching }
       );
 
       if (!isMountedRef.current || !coordinatorRef.current.isEpochCurrent(epoch)) {
@@ -573,6 +607,13 @@ function AudioLearningStage() {
                     <span className="font-mono text-[10px] uppercase font-semibold text-navy/60 dark:text-[#F0F4F8]/60">
                       Turn {turnIndex}
                     </span>
+                    <span className="font-mono text-[10px] text-navy/40 dark:text-[#F0F4F8]/40">·</span>
+                    <span
+                      className="font-mono text-[10px] font-bold text-cobalt dark:text-sky-300"
+                      title={SUPPORTED_AUDIO_LANGUAGES.find((l) => l.code === language)?.label}
+                    >
+                      {language}{codeSwitching ? " · Bilingual" : ""}
+                    </span>
                   </div>
 
                   <button
@@ -624,6 +665,7 @@ function AudioLearningStage() {
                   isGeneratingSpeech={isGeneratingSpeech}
                   isPlayingSpeech={isPlayingSpeech}
                   isProfessorMode={mode === "PROFESSOR"}
+                  language={language}
                   onRecordingStateChange={(rec) => {
                     if (rec) {
                       coordinatorRef.current.beginListening();

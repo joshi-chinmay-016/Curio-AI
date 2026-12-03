@@ -333,7 +333,8 @@ export class LocalSessionRepository implements SessionRepository {
   async createSession(
     topic: string,
     sourceType: string = "GENERAL",
-    documentId?: string
+    documentId?: string,
+    options?: { language?: string; codeSwitching?: boolean }
   ): Promise<StoredSession> {
     const cleanTopic = topic.trim() || "General Concept";
     const sessionId = `sess_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
@@ -376,6 +377,8 @@ export class LocalSessionRepository implements SessionRepository {
       currentQuestion: initialQuestion,
       consecutiveSuccesses: 0,
       consecutiveFailures: 0,
+      language: options?.language || "en-IN",
+      codeSwitching: Boolean(options?.codeSwitching),
       messages: [initialMessage],
       topicPlan,
     };
@@ -448,7 +451,8 @@ export class LocalSessionRepository implements SessionRepository {
   async sendMessage(
     sessionId: string,
     content: string,
-    inputType: string = "TEXT"
+    inputType: string = "TEXT",
+    _options?: { signal?: AbortSignal; language?: string; codeSwitching?: boolean }
   ): Promise<ChatTurnResponse> {
     const storage = safeGetStorage();
     let session = storage[sessionId];

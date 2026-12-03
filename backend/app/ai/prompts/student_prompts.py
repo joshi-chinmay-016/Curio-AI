@@ -167,15 +167,23 @@ def _build_structured_assessment_section(
     return f"\n{resolved.to_prompt_section()}\n"
 
 
-def build_initial_question_prompt(topic: str, difficulty: int = 1) -> str:
+def build_initial_question_prompt(
+    topic: str,
+    difficulty: int = 1,
+    language: str = "en-IN",
+    code_switching: bool = False,
+) -> str:
     """Construct the prompt to generate the initial foundational question for a session."""
+    from backend.app.ai.languages import build_response_language_instruction
+
     difficulty_label = get_difficulty_label(difficulty)
+    lang_section = build_response_language_instruction(language, code_switching)
     return f"""{STUDENT_PERSONA_GUIDELINES}
 Topic: '{topic}'
 Mode: STUDENT
 Strategy: ASK_FOUNDATION
 Difficulty Level: {difficulty} ({difficulty_label})
-
+{lang_section}
 The session is just starting. Generate the initial foundational question to invite the user to explain the core purpose or definition of '{topic}'.
 
 Remember the HARD ONE-QUESTION RULE:
@@ -195,6 +203,8 @@ def build_student_question_prompt(
     decision, evaluation, and authoritative structured assessment context
     (Milestone B).
     """
+    from backend.app.ai.languages import build_response_language_instruction
+
     difficulty_label = get_difficulty_label(decision.difficulty)
     history_str = _format_recent_history(context)
 
@@ -205,6 +215,10 @@ def build_student_question_prompt(
 
     gap_text = f"Identified Gap: {evaluation.knowledge_gap}" if evaluation and evaluation.knowledge_gap else ""
     structured_assessment_section = _build_structured_assessment_section(context, decision, assessment, prompt_context)
+    lang_section = build_response_language_instruction(
+        getattr(context, "language", "en-IN"),
+        bool(getattr(context, "code_switching", False)),
+    )
 
     return f"""{STUDENT_PERSONA_GUIDELINES}
 Topic: '{context.topic}'
@@ -214,6 +228,7 @@ Current Difficulty: {decision.difficulty} ({difficulty_label})
 Selected Strategy: {decision.strategy.value}
 Suggested Question Angle: {question_angle}
 {gap_text}
+{lang_section}
 {structured_assessment_section}
 Recent Conversation:
 {history_str}

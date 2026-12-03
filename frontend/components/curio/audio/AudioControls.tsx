@@ -252,7 +252,14 @@ export function AudioControls({
         const recognition = new SpeechRec();
         recognition.continuous = true;
         recognition.interimResults = true;
-        recognition.lang = langCode || "en-IN";
+        const localeMap: Record<string, string> = {
+          "en-IN": "en-IN",
+          hi: "hi-IN",
+          kn: "kn-IN",
+          ta: "ta-IN",
+          te: "te-IN",
+        };
+        recognition.lang = localeMap[langCode] || langCode || "en-IN";
 
         let finalizedChunks = "";
         recognition.onresult = (event: any) => {

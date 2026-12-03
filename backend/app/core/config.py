@@ -28,6 +28,12 @@ class Settings(BaseSettings):
     # Test Database Configuration (Required only for live database integration tests)
     TEST_DATABASE_URL: str = ""
 
+    # Database Connection Pool Configuration (Conservative sizing for 2-worker / multi-replica stability)
+    DATABASE_POOL_SIZE: int = 5
+    DATABASE_MAX_OVERFLOW: int = 5
+    DATABASE_POOL_TIMEOUT: float = 15.0
+    DATABASE_POOL_RECYCLE: int = 300
+
     # AI Keys and Model Settings
     PRIMARY_LLM_PROVIDER: str = "groq"  # Options: "groq", "ollama", "mock"
     FALLBACK_LLM_PROVIDER: str = "ollama"  # Options: "ollama", "groq", "mock", ""
@@ -227,4 +233,3 @@ class Settings(BaseSettings):
         return self.validate_test_database_url(raw_url)
 
 settings = Settings()
-

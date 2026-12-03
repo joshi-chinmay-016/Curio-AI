@@ -1,8 +1,9 @@
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 from uuid import UUID
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from backend.app.schemas.common import LearningMode, SessionStatus, SourceType
+from backend.app.ai.languages import DEFAULT_SESSION_LANGUAGE, normalize_session_language
 
 class SessionStateBase(BaseModel):
     current_mode: LearningMode = LearningMode.STUDENT
@@ -22,6 +23,8 @@ class SessionStateBase(BaseModel):
     teacher_attempt_count: int = 0
     teacher_intervention: Optional[Dict[str, Any]] = None
     concept_model: Optional[Dict[str, Any]] = None
+    language: str = DEFAULT_SESSION_LANGUAGE
+    code_switching: bool = False
 
 class SessionStateResponse(SessionStateBase):
     session_id: UUID
@@ -33,12 +36,28 @@ class SessionCreate(BaseModel):
     topic: str
     source_type: SourceType = SourceType.GENERAL
     document_id: Optional[UUID] = None
+    language: str = DEFAULT_SESSION_LANGUAGE
+    code_switching: bool = False
+
+    @field_validator("language", mode="before")
+    @classmethod
+    def validate_language(cls, v: Any) -> str:
+        return normalize_session_language(v, strict=True)
 
 class SessionUpdate(BaseModel):
     topic: Optional[str] = None
     status: Optional[SessionStatus] = None
     source_type: Optional[SourceType] = None
     document_id: Optional[UUID] = None
+    language: Optional[str] = None
+    code_switching: Optional[bool] = None
+
+    @field_validator("language", mode="before")
+    @classmethod
+    def validate_optional_language(cls, v: Any) -> Optional[str]:
+        if v is None:
+            return None
+        return normalize_session_language(v, strict=True)
 
 class SessionResponse(BaseModel):
     id: UUID
