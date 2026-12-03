@@ -10,7 +10,11 @@ import {
   AlertTriangle,
   Clock,
   RefreshCw,
+  Hand,
+  Volume2,
+  Radio,
 } from "lucide-react";
+import { AudioPipelineState } from "@/types/audioLearning";
 import {
   transcribeAudio,
   isVoiceRecordingSupported,
@@ -28,6 +32,9 @@ export interface AudioControlsProps {
   onSendAnswer: (text: string) => Promise<void>;
   onSkipQuestion?: () => void;
   onInterruptSpeech?: () => void;
+  pipelineState?: AudioPipelineState;
+  ttsProvider?: "elevenlabs" | "browser" | null;
+  audioError?: string | null;
   isBusyProcessing?: boolean;
   isGeneratingSpeech?: boolean;
   isPlayingSpeech?: boolean;
@@ -40,10 +47,54 @@ export interface AudioControlsProps {
   onErrorStateChange?: (errorMsg: string | null) => void;
 }
 
+const STATE_BADGE_MAP: Record<
+  AudioPipelineState,
+  { label: string; dotClass: string; badgeClass: string }
+> = {
+  IDLE: {
+    label: "IDLE · READY",
+    dotClass: "bg-slate-400",
+    badgeClass: "bg-ice dark:bg-[#101F33] text-navy/70 dark:text-[#C5D0DE] border-fog dark:border-[#1E3652]",
+  },
+  LISTENING: {
+    label: "LISTENING",
+    dotClass: "bg-emerald-500 animate-ping",
+    badgeClass: "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800",
+  },
+  PROCESSING: {
+    label: "PROCESSING ANSWER",
+    dotClass: "bg-cobalt animate-pulse",
+    badgeClass: "bg-cobalt/10 text-cobalt dark:text-blue-300 border-cobalt/30",
+  },
+  GENERATING: {
+    label: "GENERATING VOICE",
+    dotClass: "bg-indigo-500 animate-pulse",
+    badgeClass: "bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border-indigo-300 dark:border-indigo-800",
+  },
+  SPEAKING: {
+    label: "SPEAKING",
+    dotClass: "bg-emerald-500 animate-pulse",
+    badgeClass: "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-400",
+  },
+  INTERRUPTED: {
+    label: "INTERRUPTED",
+    dotClass: "bg-gap-orange animate-ping",
+    badgeClass: "bg-gap-orange/15 text-gap-orange border-gap-orange/40",
+  },
+  ERROR: {
+    label: "ERROR",
+    dotClass: "bg-rose-600",
+    badgeClass: "bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-300 dark:border-rose-800",
+  },
+};
+
 export function AudioControls({
   onSendAnswer,
   onSkipQuestion,
   onInterruptSpeech,
+  pipelineState,
+  ttsProvider,
+  audioError,
   isBusyProcessing = false,
   isGeneratingSpeech = false,
   isPlayingSpeech = false,
@@ -61,6 +112,7 @@ export function AudioControls({
   const [isSupported, setIsSupported] = useState(true);
   const [permissionError, setPermissionError] = useState<string | null>(null);
   const [recognitionError, setRecognitionError] = useState<string | null>(null);
+  const [autoBargeIn, setAutoBargeIn] = useState(true);
 
   // Configurable VAD & End-of-Turn State
   const [silencePreset, setSilencePreset] = useState<SilencePresetId>("balanced");
@@ -76,9 +128,13 @@ export function AudioControls({
   const streamRef = useRef<MediaStream | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
   const vadIntervalRef = useRef<NodeJS.Timeout | null>(null);
+  const bargeInIntervalRef = useRef<NodeJS.Timeout | null>(null);
+  const bargeInStreamRef = useRef<MediaStream | null>(null);
+  const bargeInCtxRef = useRef<AudioContext | null>(null);
   const isStoppingRef = useRef<boolean>(false);
   const prevIsPlayingSpeechRef = useRef<boolean>(false);
   const liveTranscriptRef = useRef<string>("");
+  const hasMicPermissionRef = useRef<boolean>(false);
 
   const vadEngineRef = useRef<AdaptiveVoiceActivityEngine>(
     new AdaptiveVoiceActivityEngine(SILENCE_PRESETS.balanced)
@@ -106,8 +162,28 @@ export function AudioControls({
     }
   }, []);
 
+  const stopBargeInMonitor = useCallback(() => {
+    if (bargeInIntervalRef.current) {
+      clearInterval(bargeInIntervalRef.current);
+      bargeInIntervalRef.current = null;
+    }
+    if (bargeInStreamRef.current) {
+      bargeInStreamRef.current.getTracks().forEach((t) => {
+        try {
+          t.stop();
+        } catch {}
+      });
+      bargeInStreamRef.current = null;
+    }
+    if (bargeInCtxRef.current && bargeInCtxRef.current.state !== "closed") {
+      bargeInCtxRef.current.close().catch(() => {});
+      bargeInCtxRef.current = null;
+    }
+  }, []);
+
   const cleanupResources = useCallback(() => {
     stopSpeechRecognition();
+    stopBargeInMonitor();
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
@@ -124,7 +200,7 @@ export function AudioControls({
       clearInterval(timerRef.current);
       timerRef.current = null;
     }
-  }, [stopSpeechRecognition]);
+  }, [stopBargeInMonitor, stopSpeechRecognition]);
 
   useEffect(() => {
     setIsSupported(isVoiceRecordingSupported());
@@ -165,8 +241,6 @@ export function AudioControls({
     setSilenceCountdown(null);
   }, [onRecordingStateChange, stopSpeechRecognition]);
 
-  // Optional parallel Web Speech API interim captions for real-time visual feedback ONLY.
-  // Never sends partial transcripts to the evaluator!
   const startLivePartialRecognition = useCallback(
     (langCode: string) => {
       if (typeof window === "undefined") return;
@@ -197,25 +271,21 @@ export function AudioControls({
           }
         };
 
-        recognition.onerror = () => {
-          // Silently degrade; backend Whisper/Scribe still transcribes MediaRecorder audio reliably.
-        };
-
+        recognition.onerror = () => {};
         recognition.start();
         speechRecRef.current = recognition;
-      } catch {
-        // Ignore if browser SpeechRecognition fails to initialize
-      }
+      } catch {}
     },
     [updateLiveTranscript]
   );
 
   const startRecording = useCallback(async () => {
-    if (disabled || isBusyProcessing || isTranscribing || isGeneratingSpeech) return;
+    if (disabled || isTranscribing) return;
     if (isRecording) return;
 
-    // Support direct interruption if student clicks Speak while AI is playing
-    if (isPlayingSpeech) {
+    // Interruption! Stop any AI speech or generation immediately and start capturing new user input
+    stopBargeInMonitor();
+    if (isPlayingSpeech || isGeneratingSpeech || isBusyProcessing) {
       onInterruptSpeech?.();
     }
 
@@ -236,12 +306,11 @@ export function AudioControls({
           autoGainControl: true,
         },
       });
+      hasMicPermissionRef.current = true;
       streamRef.current = stream;
 
-      // Start progressive visual captions in parallel when browser supports it
       startLivePartialRecognition(language);
 
-      // Initialize Web Audio API Analyser + Adaptive VAD Engine
       try {
         const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
         if (AudioCtx) {
@@ -287,7 +356,6 @@ export function AudioControls({
         console.warn("Web Audio Analyser not available:", audioErr);
       }
 
-      // MediaRecorder captures full-fidelity audio for reliable finalized STT
       const mimeType = getSupportedAudioMimeType();
       const options = mimeType ? { mimeType } : undefined;
       const mediaRecorder = new MediaRecorder(stream, options);
@@ -308,7 +376,6 @@ export function AudioControls({
           type: mimeType || "audio/webm",
         });
 
-        // If user never spoke and audio is trivial, dismiss cleanly without spurious STT call
         if (audioBlob.size === 0 || (!hadSpoken && !fallbackBrowserTranscript)) {
           setIsTranscribing(false);
           onTranscribingStateChange?.(false);
@@ -366,7 +433,6 @@ export function AudioControls({
       timerRef.current = setInterval(() => {
         setRecordingSeconds((prev) => {
           const next = prev + 1;
-          // Auto-finalize cleanly near 5-minute ceiling
           if (next >= 295) {
             stopRecording();
           }
@@ -389,15 +455,16 @@ export function AudioControls({
     }
   }, [
     disabled,
-    isBusyProcessing,
     isTranscribing,
-    isGeneratingSpeech,
-    isPlayingSpeech,
     isRecording,
+    isPlayingSpeech,
+    isGeneratingSpeech,
+    isBusyProcessing,
     language,
     cleanupResources,
-    onErrorStateChange,
+    stopBargeInMonitor,
     onInterruptSpeech,
+    onErrorStateChange,
     onRecordingStateChange,
     onTranscribingStateChange,
     onSendAnswer,
@@ -406,15 +473,94 @@ export function AudioControls({
     updateLiveTranscript,
   ]);
 
-  // Hands-free continuous auto-listen: When AI finishes speaking, automatically open mic
+  // Hands-free Voice Barge-In Detector while AI is speaking (only if mic permission was already granted)
+  useEffect(() => {
+    if (
+      !autoBargeIn ||
+      !hasMicPermissionRef.current ||
+      !isPlayingSpeech ||
+      isRecording ||
+      isTranscribing ||
+      disabled
+    ) {
+      stopBargeInMonitor();
+      return;
+    }
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+        });
+        if (cancelled) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        bargeInStreamRef.current = stream;
+
+        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+        if (!AudioCtx) return;
+        const ctx = new AudioCtx();
+        bargeInCtxRef.current = ctx;
+        const src = ctx.createMediaStreamSource(stream);
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 256;
+        src.connect(analyser);
+
+        const buf = new Uint8Array(analyser.frequencyBinCount);
+        let sustainedFrames = 0;
+
+        bargeInIntervalRef.current = setInterval(() => {
+          if (cancelled) return;
+          analyser.getByteFrequencyData(buf);
+          let sum = 0;
+          for (let i = 0; i < buf.length; i++) sum += buf[i];
+          const avg = sum / buf.length;
+
+          // Higher threshold (26) & 3 consecutive frames (~210ms) avoids echo bleed triggering false barge-in
+          if (avg >= 26) {
+            sustainedFrames += 1;
+            if (sustainedFrames >= 3) {
+              stopBargeInMonitor();
+              startRecording();
+            }
+          } else {
+            sustainedFrames = 0;
+          }
+        }, 70);
+      } catch {
+        // Ignore if mic busy
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      stopBargeInMonitor();
+    };
+  }, [
+    autoBargeIn,
+    isPlayingSpeech,
+    isRecording,
+    isTranscribing,
+    disabled,
+    stopBargeInMonitor,
+    startRecording,
+  ]);
+
+  // Hands-free continuous auto-listen when AI speech completes normally (NOT when interrupted manually)
   useEffect(() => {
     if (prevIsPlayingSpeechRef.current && !isPlayingSpeech) {
-      if (!isBusyProcessing && !isTranscribing && !isGeneratingSpeech && !disabled) {
+      if (!isBusyProcessing && !isTranscribing && !isGeneratingSpeech && !isRecording && !disabled) {
         const autoTimer = setTimeout(() => {
-          if (!isBusyProcessing && !isTranscribing && !isPlayingSpeech && !isGeneratingSpeech) {
+          if (!isBusyProcessing && !isTranscribing && !isPlayingSpeech && !isGeneratingSpeech && !isRecording) {
             startRecording();
           }
-        }, 450);
+        }, 400);
         return () => clearTimeout(autoTimer);
       }
     }
@@ -424,6 +570,7 @@ export function AudioControls({
     isBusyProcessing,
     isTranscribing,
     isGeneratingSpeech,
+    isRecording,
     disabled,
     startRecording,
   ]);
@@ -459,16 +606,32 @@ export function AudioControls({
     );
   }
 
-  const isLocked = disabled || isBusyProcessing || isTranscribing || isGeneratingSpeech;
+  const derivedState: AudioPipelineState =
+    pipelineState ||
+    (permissionError || recognitionError || audioError
+      ? "ERROR"
+      : isRecording
+      ? "LISTENING"
+      : isTranscribing || isBusyProcessing
+      ? "PROCESSING"
+      : isGeneratingSpeech
+      ? "GENERATING"
+      : isPlayingSpeech
+      ? "SPEAKING"
+      : "IDLE");
+
+  const badgeInfo = STATE_BADGE_MAP[derivedState] || STATE_BADGE_MAP.IDLE;
+  const displayedError = permissionError || recognitionError || audioError;
+  const isLocked = disabled || isTranscribing;
 
   return (
     <div className="w-full max-w-xl flex flex-col items-center gap-3 px-4 select-none">
-      {/* Microphone Permission or Recognition Error */}
-      {(permissionError || recognitionError) && (
+      {/* Unified Error Banner with Retry */}
+      {displayedError && (
         <div className="w-full p-3 bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 rounded-[8px] text-rose-800 dark:text-rose-200 text-xs font-mono flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <AlertTriangle className="w-4 h-4 shrink-0" />
-            <span>{permissionError || recognitionError}</span>
+            <span>{displayedError}</span>
           </div>
           <button
             type="button"
@@ -486,15 +649,40 @@ export function AudioControls({
         </div>
       )}
 
+      {/* Explicit State & Telemetry Strip */}
+      <div className="w-full flex flex-wrap items-center justify-between gap-2 px-1">
+        <div
+          data-testid="audio-pipeline-state"
+          className={`inline-flex items-center gap-2 px-3 py-1 rounded-full border font-mono text-[11px] font-bold uppercase tracking-wider ${badgeInfo.badgeClass}`}
+        >
+          <span className={`w-2 h-2 rounded-full ${badgeInfo.dotClass}`} />
+          <span>{badgeInfo.label}</span>
+        </div>
+
+        <div className="flex items-center gap-2 text-[10px] font-mono text-navy/60 dark:text-[#829AB1]">
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-white dark:bg-[#0B1524] border border-fog dark:border-[#1E3652] rounded">
+            <Radio className={`w-3 h-3 ${isRecording ? "text-emerald-500" : "text-slate-400"}`} />
+            MIC: {isRecording ? "ACTIVE" : permissionError ? "BLOCKED" : "STANDBY"}
+          </span>
+
+          {ttsProvider && (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-white dark:bg-[#0B1524] border border-fog dark:border-[#1E3652] rounded">
+              <Volume2 className="w-3 h-3 text-cobalt" />
+              VOICE: {ttsProvider === "elevenlabs" ? "ELEVENLABS" : "BROWSER"}
+            </span>
+          )}
+        </div>
+      </div>
+
       {/* Main Hands-Free Voice Pod */}
       <div className="w-full bg-white dark:bg-[#0B1524] border-2 border-navy dark:border-[#2F4D73] rounded-[16px] p-5 shadow-[4px_6px_0_0_#0F2B4A] dark:shadow-[4px_6px_0_0_#040910] flex flex-col items-center gap-4">
-        {/* Top Row: Pause Sensitivity Selector */}
-        <div className="w-full flex items-center justify-between gap-2 text-[10px] font-mono">
-          <span className="uppercase font-bold text-navy/50 dark:text-[#829AB1] flex items-center gap-1">
-            <Clock className="w-3 h-3" />
-            End-of-Turn Pause:
-          </span>
-          <div className="flex items-center gap-1">
+        {/* Top Controls: Pause Sensitivity + Barge-In Toggle */}
+        <div className="w-full flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <span className="uppercase font-bold text-navy/50 dark:text-[#829AB1] flex items-center gap-1">
+              <Clock className="w-3 h-3" />
+              Pause:
+            </span>
             {(Object.keys(SILENCE_PRESETS) as SilencePresetId[]).map((presetKey) => {
               const p = SILENCE_PRESETS[presetKey];
               const active = silencePreset === presetKey;
@@ -514,10 +702,23 @@ export function AudioControls({
               );
             })}
           </div>
+
+          <button
+            type="button"
+            onClick={() => setAutoBargeIn((v) => !v)}
+            className={`px-2 py-0.5 rounded-[4px] border transition-colors cursor-pointer ${
+              autoBargeIn
+                ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700 font-bold"
+                : "bg-ice/60 dark:bg-[#101F33] text-navy/50 border-fog dark:border-[#1E3652]"
+            }`}
+            title="Automatically interrupt Curio if you start speaking"
+          >
+            Barge-In: {autoBargeIn ? "ON" : "OFF"}
+          </button>
         </div>
 
-        {/* Central Giant Voice Action Button */}
-        <div className="relative">
+        {/* Central Voice Action Button (Interruptible at any moment during SPEAKING/GENERATING/PROCESSING!) */}
+        <div className="relative flex items-center gap-4">
           {isRecording && (
             <div
               className={`absolute -inset-3 rounded-full border-2 transition-all pointer-events-none ${
@@ -531,7 +732,7 @@ export function AudioControls({
           <button
             type="button"
             onClick={isRecording ? stopRecording : startRecording}
-            disabled={isLocked && !isRecording}
+            disabled={isLocked}
             className={`h-20 w-20 rounded-full flex items-center justify-center transition-all cursor-pointer shadow-[0_4px_0_0_#0F2B4A] dark:shadow-[0_4px_0_0_#040910] active:translate-y-[2px] active:shadow-none ${
               isRecording
                 ? speechDetected
@@ -539,28 +740,22 @@ export function AudioControls({
                   : "bg-rose-600 text-white shadow-[0_0_24px_rgba(225,29,72,0.6)] border-3 border-rose-700"
                 : isTranscribing
                 ? "bg-amber-100 text-amber-700 border-3 border-amber-400"
-                : isGeneratingSpeech
-                ? "bg-cobalt/15 text-cobalt border-3 border-cobalt/40 opacity-80 cursor-not-allowed"
-                : isPlayingSpeech
-                ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-3 border-emerald-400 hover:bg-emerald-100"
+                : isPlayingSpeech || isGeneratingSpeech
+                ? "bg-gap-orange/15 text-gap-orange border-3 border-gap-orange hover:bg-gap-orange hover:text-white"
                 : isBusyProcessing
-                ? "bg-cobalt/10 dark:bg-cobalt/20 text-cobalt border-3 border-cobalt/30 opacity-60 cursor-not-allowed"
+                ? "bg-cobalt/10 dark:bg-cobalt/20 text-cobalt border-3 border-cobalt/40 hover:bg-cobalt/20"
                 : "bg-white dark:bg-[#101F33] text-navy dark:text-[#F0F4F8] hover:text-cobalt dark:hover:text-cobalt hover:border-cobalt border-3 border-navy dark:border-[#2F4D73] hover:bg-ice/50 dark:hover:bg-[#162B47]"
             }`}
             title={
               isRecording
                 ? "Finish speaking & submit answer now"
-                : isPlayingSpeech
-                ? "Interrupt AI & start speaking"
-                : isGeneratingSpeech
-                ? "Generating spoken response..."
-                : isBusyProcessing
-                ? "Evaluating your explanation..."
+                : isPlayingSpeech || isGeneratingSpeech || isBusyProcessing
+                ? "Interrupt Curio & speak now"
                 : "Tap to speak your answer"
             }
             aria-label={isRecording ? "Finish speaking and send" : "Start speaking"}
           >
-            {isTranscribing || isGeneratingSpeech ? (
+            {isTranscribing ? (
               <Loader2 className="w-8 h-8 animate-spin" />
             ) : isRecording ? (
               <Square className="w-8 h-8 fill-current" />
@@ -570,7 +765,7 @@ export function AudioControls({
           </button>
         </div>
 
-        {/* Dynamic Voice State Label */}
+        {/* Dynamic Voice State Label + Prominent Interrupt Button */}
         <div className="text-center w-full">
           {isRecording ? (
             <div className="flex flex-col items-center gap-1.5">
@@ -613,27 +808,37 @@ export function AudioControls({
                 Finalizing speech transcript...
               </span>
             </div>
-          ) : isGeneratingSpeech ? (
-            <div className="flex items-center justify-center gap-2 text-cobalt dark:text-blue-400">
-              <Loader2 className="w-4 h-4 animate-spin" />
-              <span className="font-mono text-xs font-bold uppercase tracking-wider">
-                Generating ElevenLabs voice...
-              </span>
-            </div>
-          ) : isPlayingSpeech ? (
-            <div className="flex items-center justify-center gap-2 text-emerald-700 dark:text-emerald-300 font-mono text-xs font-bold uppercase tracking-wider">
-              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-              Speaking (Tap Mic anytime to interrupt)
-            </div>
-          ) : isBusyProcessing ? (
-            <div className="flex items-center justify-center gap-2 text-cobalt dark:text-blue-400 font-mono text-xs font-bold uppercase tracking-wider">
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-cobalt dark:text-blue-400" />
-              Evaluating explanation & pedagogical state...
+          ) : isPlayingSpeech || isGeneratingSpeech || isBusyProcessing ? (
+            <div className="flex flex-col items-center gap-2">
+              <div className="flex items-center justify-center gap-2 text-cobalt dark:text-blue-300 font-mono text-xs font-bold uppercase tracking-wider">
+                {isGeneratingSpeech || isBusyProcessing ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                )}
+                <span>
+                  {isGeneratingSpeech
+                    ? "Synthesizing ElevenLabs voice..."
+                    : isPlayingSpeech
+                    ? "Curio is speaking..."
+                    : "Evaluating explanation..."}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={startRecording}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-gap-orange text-white hover:bg-gap-orange/90 rounded-[6px] font-mono text-xs font-bold uppercase shadow-[0_2px_0_0_#C24E05] active:translate-y-[1px] active:shadow-none transition-all cursor-pointer"
+              >
+                <Hand className="w-3.5 h-3.5" />
+                Interrupt & Speak
+              </button>
             </div>
           ) : (
             <div className="flex flex-col items-center gap-0.5">
               <span className="font-heading text-sm font-bold text-navy dark:text-[#F0F4F8]">
-                Hands-Free Voice Active
+                {derivedState === "INTERRUPTED"
+                  ? "Interrupted · Ready for your thought"
+                  : "Hands-Free Voice Active"}
               </span>
               <span className="font-mono text-[11px] text-navy/50 dark:text-[#829AB1]">
                 Speak naturally — auto-submits when you finish explaining
@@ -654,7 +859,7 @@ export function AudioControls({
           </div>
         )}
 
-        {/* Live Audio Volume Visualizer + Manual Submit Button during active recording */}
+        {/* Live Audio Volume Visualizer + Manual Submit Button */}
         {isRecording && (
           <div className="w-full flex items-center justify-between gap-3 px-3 py-2 bg-ice/70 dark:bg-[#101F33] border border-fog dark:border-[#1E3652] rounded-[8px]">
             <div className="flex items-center gap-1.5">
@@ -693,7 +898,7 @@ export function AudioControls({
             </button>
           ) : (
             <div className="text-[11px] font-mono text-navy/40 dark:text-[#829AB1]/70">
-              Hands-Free VAD · Safe Pause Tolerance
+              Hands-Free VAD · Safe Pause &amp; Barge-In
             </div>
           )}
 
@@ -701,7 +906,7 @@ export function AudioControls({
             <button
               type="button"
               onClick={onSkipQuestion}
-              disabled={isLocked || isPlayingSpeech}
+              disabled={isLocked || isPlayingSpeech || isGeneratingSpeech || isBusyProcessing}
               className="inline-flex items-center gap-1.5 px-3 py-1 bg-ice dark:bg-[#101F33] hover:bg-fog/30 dark:hover:bg-[#162B47] text-navy/70 dark:text-[#F0F4F8]/70 hover:text-navy dark:hover:text-white text-xs font-mono font-bold rounded-[6px] border border-fog dark:border-[#1E3652] transition-colors disabled:opacity-40 cursor-pointer"
               title="Skip this question (counts as unanswered strike)"
             >

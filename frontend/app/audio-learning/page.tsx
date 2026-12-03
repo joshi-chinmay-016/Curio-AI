@@ -34,6 +34,7 @@ import {
 } from "@/types/audioLearning";
 import { SessionSummary } from "@/types/history";
 import { speechService, sanitizeTextForSpeech } from "@/services/speechService";
+import { AudioTurnCoordinator, AudioCoordinatorSnapshot } from "@/services/audioStateManager";
 import { getSessionRepository, StoredSession } from "@/services/sessionRepository";
 import { curioToast } from "@/components/curio/CurioToast";
 
@@ -121,51 +122,89 @@ function AudioLearningStage() {
   const [gaps, setGaps] = useState<string[]>([]);
 
   const isMountedRef = useRef<boolean>(true);
+  const coordinatorRef = useRef<AudioTurnCoordinator>(new AudioTurnCoordinator());
+  const [pipelineSnapshot, setPipelineSnapshot] = useState<AudioCoordinatorSnapshot>(
+    () => coordinatorRef.current.getSnapshot()
+  );
+  const [ttsProvider, setTtsProvider] = useState<"elevenlabs" | "browser" | null>(null);
 
   useEffect(() => {
     isMountedRef.current = true;
+    const unsubCoordinator = coordinatorRef.current.subscribe(setPipelineSnapshot);
+    const unsubSpeech = speechService.subscribe((speechState) => {
+      if (isMountedRef.current) {
+        setTtsProvider(speechState.provider ?? null);
+      }
+    });
     return () => {
       isMountedRef.current = false;
+      unsubCoordinator();
+      unsubSpeech();
       speechService.stop();
+      coordinatorRef.current.reset();
     };
   }, []);
 
+  // Immediate interruption / barge-in handler: cancels pending requests, stops TTS, updates epoch
+  const handleInterruptSpeech = useCallback(() => {
+    speechService.stop();
+    coordinatorRef.current.interrupt();
+    handleSpeechInterrupt();
+    setIsBusyProcessing(false);
+  }, [handleSpeechInterrupt]);
+
   // Speak AI response aloud through ElevenLabs/speechService and synchronize character animation and live captions
   const speakAloud = useCallback(
-    (text: string, onDone?: () => void) => {
+    (text: string, onDone?: () => void, epoch?: number) => {
+      const activeEpoch = epoch ?? coordinatorRef.current.getTurnEpoch();
+      if (!coordinatorRef.current.isEpochCurrent(activeEpoch)) {
+        return;
+      }
+
       const cleanSpeech = sanitizeTextForSpeech(text);
       if (!cleanSpeech) {
+        coordinatorRef.current.clearToIdle(activeEpoch);
         onDone?.();
         return;
       }
 
+      coordinatorRef.current.beginGenerating(activeEpoch);
       const msgId = "audio_msg_" + Date.now();
 
       speechService.speak(msgId, cleanSpeech, {
         character: characterId,
         onLoadingStart: () => {
-          if (isMountedRef.current) {
+          if (isMountedRef.current && coordinatorRef.current.isEpochCurrent(activeEpoch)) {
+            coordinatorRef.current.beginGenerating(activeEpoch);
             handleSpeechLoading(cleanSpeech);
           }
         },
         onStart: () => {
-          if (isMountedRef.current) {
+          if (isMountedRef.current && coordinatorRef.current.isEpochCurrent(activeEpoch)) {
+            coordinatorRef.current.beginSpeaking(activeEpoch);
             handleSpeechStart(cleanSpeech);
+          } else {
+            speechService.stop();
           }
         },
         onBoundary: (charIndex) => {
-          if (isMountedRef.current) {
+          if (isMountedRef.current && coordinatorRef.current.isEpochCurrent(activeEpoch)) {
             handleSpeechBoundary(charIndex);
           }
         },
         onEnd: () => {
-          if (isMountedRef.current) {
+          if (isMountedRef.current && coordinatorRef.current.isEpochCurrent(activeEpoch)) {
+            coordinatorRef.current.finishSpeaking(activeEpoch);
             handleSpeechEnd();
             onDone?.();
           }
         },
         onError: (err) => {
-          if (isMountedRef.current) {
+          if (isMountedRef.current && coordinatorRef.current.isEpochCurrent(activeEpoch)) {
+            coordinatorRef.current.setError(
+              err.message || "Could not play audio response.",
+              activeEpoch
+            );
             handleSpeechInterrupt();
             curioToast.error("VOICE PLAYBACK ERROR", err.message || "Could not play audio response.");
             onDone?.();
@@ -187,6 +226,9 @@ function AudioLearningStage() {
         config.documentId
       );
 
+      coordinatorRef.current.reset();
+      const startEpoch = coordinatorRef.current.getTurnEpoch();
+
       const createdId = newSession.sessionId;
       syncSetSessionId(createdId);
       syncSetMode(config.mode);
@@ -206,21 +248,13 @@ function AudioLearningStage() {
         const initialGreeting = `Hi! I'm Leo. Can you teach me about ${config.topic}? What is it in simple terms, and why does it matter?`;
         setActiveConcept(config.topic);
         setSessionPhase("conversation");
-
-        // Speak student greeting aloud automatically
-        setTimeout(() => {
-          speakAloud(initialGreeting);
-        }, 350);
+        speakAloud(initialGreeting, undefined, startEpoch);
       } else {
         // Professor Mode
         const initialQuestion = `Welcome to the examination on ${config.topic}. Let us begin with the core invariants. Can you clearly state the fundamental mechanism of ${config.topic} and provide a concrete example?`;
         setActiveConcept(config.topic);
         setSessionPhase("conversation");
-
-        // Speak professor's question aloud automatically
-        setTimeout(() => {
-          speakAloud(initialQuestion);
-        }, 350);
+        speakAloud(initialQuestion, undefined, startEpoch);
       }
     } catch (err: any) {
       console.error("Failed to start audio session:", err);
@@ -235,17 +269,22 @@ function AudioLearningStage() {
     if (!spokenText.trim() || isBusyProcessing) return;
 
     speechService.stop();
+    const { epoch, signal } = coordinatorRef.current.beginProcessing();
     setIsBusyProcessing(true);
     handleAnswerSubmit(mode);
 
     try {
       const repo = getSessionRepository();
+      const turnResult = await repo.sendMessage(
+        sessionId,
+        spokenText.trim(),
+        "VOICE",
+        { signal }
+      );
 
-      // Ensure note-taking / marking animation is visibly performed for at least 1.4s
-      const [turnResult] = await Promise.all([
-        repo.sendMessage(sessionId, spokenText.trim(), "VOICE"),
-        new Promise((resolve) => setTimeout(resolve, 1400)),
-      ]);
+      if (!isMountedRef.current || !coordinatorRef.current.isEpochCurrent(epoch)) {
+        return;
+      }
 
       setIsBusyProcessing(false);
 
@@ -277,14 +316,15 @@ function AudioLearningStage() {
         correctness
       );
 
-      // Show reaction before beginning speech
-      setTimeout(() => {
-        speakAloud(aiContent);
-      }, 600);
+      speakAloud(aiContent, undefined, epoch);
     } catch (err: any) {
+      if (err?.name === "AbortError" || !coordinatorRef.current.isEpochCurrent(epoch)) {
+        return;
+      }
       console.error("Message submission error:", err);
       setIsBusyProcessing(false);
       setAnimationState("error");
+      coordinatorRef.current.setError("Network error. Please tap the mic to try again.", epoch);
       curioToast.error("SUBMISSION ERROR", "Network error. Please tap the mic to try again.");
     }
   };
@@ -309,17 +349,23 @@ function AudioLearningStage() {
       const closingRemarks =
         "Three consecutive unanswered questions demonstrate that we have reached the limit of current preparation. I am concluding this examination now. Review your core concepts before testing again.";
 
-      speakAloud(closingRemarks, () => {
-        // After speech finishes, animate professor leaving and show summary
-        setAnimationState("leaving");
-        setTimeout(() => {
-          setSessionPhase("summary");
-        }, 1200);
-      });
+      const skipEpoch = coordinatorRef.current.getTurnEpoch();
+      speakAloud(
+        closingRemarks,
+        () => {
+          // After speech finishes, animate professor leaving and show summary
+          setAnimationState("leaving");
+          setTimeout(() => {
+            setSessionPhase("summary");
+          }, 1200);
+        },
+        skipEpoch
+      );
       return;
     }
 
     // Professor moves on to next question
+    const { epoch, signal } = coordinatorRef.current.beginProcessing();
     setIsBusyProcessing(true);
 
     try {
@@ -327,16 +373,25 @@ function AudioLearningStage() {
       const turnResult = await repo.sendMessage(
         sessionId,
         "I do not know the answer to this question. Please move on to the next question.",
-        "VOICE"
+        "VOICE",
+        { signal }
       );
+
+      if (!isMountedRef.current || !coordinatorRef.current.isEpochCurrent(epoch)) {
+        return;
+      }
 
       setIsBusyProcessing(false);
       const aiContent = turnResult.ai_message.content;
 
       // Speak next question aloud automatically
-      speakAloud(aiContent);
+      speakAloud(aiContent, undefined, epoch);
     } catch (err: any) {
+      if (err?.name === "AbortError" || !coordinatorRef.current.isEpochCurrent(epoch)) {
+        return;
+      }
       setIsBusyProcessing(false);
+      coordinatorRef.current.setError("Could not advance to next question.", epoch);
       curioToast.error("ERROR", "Could not advance to next question.");
     }
   };
@@ -344,6 +399,7 @@ function AudioLearningStage() {
   // Explicit End Session
   const handleEndSession = async () => {
     speechService.stop();
+    coordinatorRef.current.reset();
     resetController(mode);
     try {
       const repo = getSessionRepository();
@@ -363,6 +419,7 @@ function AudioLearningStage() {
       if (!confirmLeave) return;
     }
     speechService.stop();
+    coordinatorRef.current.reset();
     resetController("STUDENT");
     setSessionPhase("setup");
     setSessionId("");
@@ -552,22 +609,41 @@ function AudioLearningStage() {
                   captionText={isPlayingSpeech ? currentSpeechText : ""}
                   spokenCharIndex={spokenCharIndex}
                   onReplaySpeech={() => speakAloud(currentSpeechText)}
-                  onStopSpeech={() => speechService.stop()}
+                  onStopSpeech={() => handleInterruptSpeech()}
                 />
 
                 {/* Speech-to-Speech Audio Controls (No Transcript Input) */}
                 <AudioControls
                   onSendAnswer={handleSendAnswer}
                   onSkipQuestion={mode === "PROFESSOR" ? handleSkipQuestion : undefined}
+                  onInterruptSpeech={handleInterruptSpeech}
+                  pipelineState={pipelineSnapshot.state}
+                  ttsProvider={ttsProvider}
+                  audioError={pipelineSnapshot.errorMessage}
                   isBusyProcessing={isBusyProcessing}
+                  isGeneratingSpeech={isGeneratingSpeech}
                   isPlayingSpeech={isPlayingSpeech}
                   isProfessorMode={mode === "PROFESSOR"}
                   onRecordingStateChange={(rec) => {
-                    if (rec) handleRecordingStart();
-                    else handleRecordingStop();
+                    if (rec) {
+                      coordinatorRef.current.beginListening();
+                      handleRecordingStart();
+                    } else {
+                      handleRecordingStop();
+                      if (coordinatorRef.current.getState() === "LISTENING") {
+                        coordinatorRef.current.clearToIdle();
+                      }
+                    }
                   }}
                   onTranscribingStateChange={(trans) => {
                     if (trans) handleTranscriptionStart();
+                  }}
+                  onErrorStateChange={(errMsg) => {
+                    if (errMsg) {
+                      coordinatorRef.current.setError(errMsg);
+                    } else if (coordinatorRef.current.getState() === "ERROR") {
+                      coordinatorRef.current.clearToIdle();
+                    }
                   }}
                 />
               </div>

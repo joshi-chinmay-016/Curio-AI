@@ -2,6 +2,15 @@ import { ChatMessage, SourceCitation } from "@/types/session";
 
 export type AudioLearningMode = "STUDENT" | "PROFESSOR";
 
+export type AudioPipelineState =
+  | "IDLE"
+  | "LISTENING"
+  | "PROCESSING"
+  | "GENERATING"
+  | "SPEAKING"
+  | "INTERRUPTED"
+  | "ERROR";
+
 export type CharacterType = "student" | "teacher" | "professor";
 
 export type CharacterAnimationState =

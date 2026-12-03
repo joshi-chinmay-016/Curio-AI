@@ -109,14 +109,20 @@ export class ApiSessionRepository implements SessionRepository {
   async sendMessage(
     sessionId: string,
     content: string,
-    inputType: string = "TEXT"
+    inputType: string = "TEXT",
+    options?: { signal?: AbortSignal; language?: string; codeSwitching?: boolean }
   ): Promise<ChatTurnResponse> {
+    const body: Record<string, any> = {
+      content,
+      input_type: inputType,
+    };
+    if (options?.language) body.language = options.language;
+    if (options?.codeSwitching !== undefined) body.code_switching = options.codeSwitching;
+
     return apiClient<ChatTurnResponse>(`/sessions/${sessionId}/messages`, {
       method: "POST",
-      body: JSON.stringify({
-        content,
-        input_type: inputType,
-      }),
+      signal: options?.signal,
+      body: JSON.stringify(body),
     });
   }
 
