@@ -1,6 +1,8 @@
+import io
 import logging
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import Response
 from sqlalchemy.orm import Session as SQLAlchemySession
 
 from backend.app.api.deps import get_current_active_user
@@ -10,12 +12,29 @@ from backend.app.schemas.report import (
     SessionReportHistoryListResponse,
     SessionReportResponse,
     SessionReportVersionResponse,
+    UserReportListResponse,
 )
 from backend.app.services.report_service import ReportService
 
 logger = logging.getLogger("curio_reports")
 router = APIRouter()
 report_service = ReportService()
+
+
+@router.get("/reports", response_model=UserReportListResponse, status_code=status.HTTP_200_OK)
+def list_user_reports(
+    page: int = Query(1, ge=1, description="Page number (1-indexed)"),
+    page_size: int = Query(20, ge=1, le=100, description="Items per page (max 100)"),
+    db: SQLAlchemySession = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+):
+    """
+    Retrieve all Gap Reports generated for the authenticated user across their sessions.
+    Strictly scoped to the authenticated user (prevents IDOR and cross-user data leakage).
+    """
+    return report_service.list_user_reports(
+        db, user_id=current_user.id, page=page, page_size=page_size
+    )
 
 
 @router.get("/sessions/{session_id}/report", response_model=SessionReportResponse)
@@ -32,6 +51,34 @@ def get_report(
             detail="Report not found. The session must be completed first."
         )
     return report
+
+
+@router.get("/sessions/{session_id}/report/download")
+def download_gap_report_pdf(
+    session_id: UUID,
+    db: SQLAlchemySession = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+):
+    """
+    Download the generated Gap Report for an owned session as a clean, vector PDF document.
+    Does not regenerate the report; exports the existing persisted report content.
+    Returns HTTP 404 if the session or report does not belong to the authenticated user.
+    """
+    pdf_bytes, filename = report_service.generate_report_pdf(
+        db, session_id=session_id, user_id=current_user.id
+    )
+    if not pdf_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Report not found or not owned by user."
+        )
+
+    headers = {
+        "Content-Disposition": f'attachment; filename="{filename}"',
+        "Content-Type": "application/pdf",
+        "Cache-Control": "no-cache, no-store, must-revalidate",
+    }
+    return Response(content=pdf_bytes, media_type="application/pdf", headers=headers)
 
 
 @router.post(

@@ -1,4 +1,4 @@
-import { SessionSummary, PracticeQueueItem } from "@/types/history";
+import { SessionSummary, PracticeQueueItem, UserReportHistoryItem } from "@/types/history";
 import { SessionListResponse } from "@/types/progress";
 import { apiClient } from "./apiClient";
 
@@ -118,6 +118,102 @@ export async function getSessionHistory(page: number = 1, pageSize: number = 20)
   }
 
   return [];
+}
+
+interface RawBackendUserReportItem {
+  id: string;
+  session_id: string;
+  title: string;
+  topic: string;
+  version_number: number;
+  understanding_score: number;
+  mastery_level: string;
+  gaps_count: number;
+  misconceptions_count: number;
+  status: string;
+  created_at: string;
+}
+
+interface BackendUserReportListResponse {
+  items: RawBackendUserReportItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  pages: number;
+}
+
+export async function getUserGapReports(page: number = 1, pageSize: number = 50): Promise<UserReportHistoryItem[]> {
+  const token = typeof window !== "undefined" ? localStorage.getItem("curio_access_token") : null;
+  if (!token) return [];
+
+  try {
+    const res = await apiClient<BackendUserReportListResponse>("/reports", {
+      params: { page, page_size: pageSize },
+    });
+
+    if (res && Array.isArray(res.items)) {
+      return res.items.map((r) => {
+        const score = formatConfidenceScore(r.understanding_score);
+        return {
+          id: r.id,
+          sessionId: r.session_id,
+          title: r.title,
+          topic: r.topic,
+          versionNumber: r.version_number,
+          understandingScore: score,
+          masteryLevel: r.mastery_level,
+          gapsCount: r.gaps_count,
+          misconceptionsCount: r.misconceptions_count,
+          status: r.status,
+          createdAt: r.created_at,
+        };
+      });
+    }
+  } catch (err) {
+    console.warn("[historyService] Failed to load gap reports from API:", err);
+  }
+  return [];
+}
+
+export async function downloadReportPdf(sessionId: string, topicName: string = "report"): Promise<void> {
+  const token = typeof window !== "undefined" ? localStorage.getItem("curio_access_token") : null;
+  const baseUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api/v1";
+  const url = `${baseUrl}/sessions/${sessionId}/report/download`;
+
+  const headers: HeadersInit = {};
+  if (token) {
+    headers["Authorization"] = `Bearer ${token}`;
+  }
+
+  const res = await fetch(url, { credentials: "include", headers });
+  if (!res.ok) {
+    throw new Error(`Failed to download report (HTTP ${res.status})`);
+  }
+
+  // Extract attachment filename from header if present
+  let filename = `curio-gap-report-${topicName.toLowerCase().replace(/[^a-z0-9_-]/g, "-")}.pdf`;
+  const disposition = res.headers.get("content-disposition");
+  if (disposition && disposition.includes("filename=")) {
+    const match = disposition.match(/filename="?([^";]+)"?/);
+    if (match && match[1]) {
+      filename = match[1];
+    }
+  }
+
+  const blob = await res.blob();
+  const downloadUrl = window.URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.style.display = "none";
+  a.href = downloadUrl;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+
+  // Cleanup
+  setTimeout(() => {
+    window.URL.revokeObjectURL(downloadUrl);
+    document.body.removeChild(a);
+  }, 100);
 }
 
 export async function getPracticeQueue(): Promise<PracticeQueueItem[]> {

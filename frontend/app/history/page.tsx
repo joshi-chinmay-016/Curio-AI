@@ -2,16 +2,17 @@
 
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
-import { ArrowLeft, BookOpen, Layers, Sparkles } from "lucide-react";
+import { ArrowLeft, BookOpen, Layers, Sparkles, FileText } from "lucide-react";
 import { ProtectedRoute } from "@/components/curio/auth/ProtectedRoute";
 import { CurioNav } from "@/components/curio/CurioNav";
 import { KeycapButton } from "@/components/curio/KeycapButton";
 import { DiagonalSweepTransition } from "@/components/curio/DiagonalSweepTransition";
 import { SessionFilter, HistoryFilterType } from "@/components/curio/history/SessionFilter";
 import { SessionCard } from "@/components/curio/history/SessionCard";
+import { ReportCard } from "@/components/curio/history/ReportCard";
 import { PracticeQueueCard } from "@/components/curio/history/PracticeQueueCard";
-import { getSessionHistory, getPracticeQueue } from "@/services/historyService";
-import { SessionSummary, PracticeQueueItem } from "@/types/history";
+import { getSessionHistory, getPracticeQueue, getUserGapReports } from "@/services/historyService";
+import { SessionSummary, PracticeQueueItem, UserReportHistoryItem } from "@/types/history";
 
 export default function SessionHistoryPage() {
   return (
@@ -24,15 +25,17 @@ export default function SessionHistoryPage() {
 function SessionHistoryContent() {
   const [filter, setFilter] = useState<HistoryFilterType>("ALL");
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
+  const [reports, setReports] = useState<UserReportHistoryItem[]>([]);
   const [practiceQueue, setPracticeQueue] = useState<PracticeQueueItem[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     let mounted = true;
-    Promise.all([getSessionHistory(), getPracticeQueue()]).then(
-      ([hist, queue]) => {
+    Promise.all([getSessionHistory(), getUserGapReports(), getPracticeQueue()]).then(
+      ([hist, userReports, queue]) => {
         if (mounted) {
           setSessions(hist);
+          setReports(userReports);
           setPracticeQueue(queue);
           setLoading(false);
         }
@@ -92,7 +95,7 @@ function SessionHistoryContent() {
             Your Learning History
           </h1>
           <p className="font-sans text-sm text-navy/70 dark:text-[#BAC7D5]">
-            Review your past explanations, track concept mastery, and practice identified gaps.
+            Review your past explanations, track concept mastery, inspect generated Gap Reports, and export downloadable PDFs.
           </p>
         </div>
 
@@ -100,6 +103,7 @@ function SessionHistoryContent() {
         <SessionFilter
           activeFilter={filter}
           onFilterChange={setFilter}
+          reportsCount={reports.length}
           practiceQueueCount={practiceQueue.length}
         />
 
@@ -107,8 +111,32 @@ function SessionHistoryContent() {
         {loading ? (
           <div className="py-20 text-center font-mono text-xs uppercase tracking-widest text-navy/50 dark:text-[#829AB1] flex items-center justify-center gap-2">
             <span className="w-4 h-4 border-2 border-cobalt border-t-transparent rounded-full animate-spin" />
-            LOADING SESSIONS...
+            LOADING SESSIONS & REPORTS...
           </div>
+        ) : filter === "REPORTS" ? (
+          /* Dedicated Gap Reports History View */
+          reports.length > 0 ? (
+            <div className="space-y-4">
+              {reports.map((report) => (
+                <ReportCard key={report.id} report={report} />
+              ))}
+            </div>
+          ) : (
+            <div className="bg-white dark:bg-[#0E1A2B] border border-fog dark:border-[#1E3652] rounded-[8px] p-12 text-center shadow-xs">
+              <FileText className="w-8 h-8 text-gap-orange mx-auto mb-3 opacity-60" />
+              <h3 className="font-heading text-lg font-bold text-navy dark:text-[#F0F4F8] mb-2">
+                No Gap Reports Generated Yet
+              </h3>
+              <p className="font-sans text-sm text-navy/60 dark:text-[#BAC7D5] max-w-md mx-auto mb-6">
+                When you complete an explanation session with Curio, a comprehensive Feynman Gap Report is automatically synthesized and saved here for review and PDF export.
+              </p>
+              <Link href="/topics">
+                <KeycapButton variant="navy" size="md">
+                  START A LEARNING SESSION →
+                </KeycapButton>
+              </Link>
+            </div>
+          )
         ) : filter === "PRACTICE_QUEUE" ? (
           /* Practice Queue View */
           practiceQueue.length > 0 ? (
@@ -132,8 +160,56 @@ function SessionHistoryContent() {
               </Link>
             </div>
           )
+        ) : filter === "ALL" ? (
+          /* ALL View: Displays both Gap Reports (if any exist) and Chat Sessions */
+          <div className="space-y-8">
+            {reports.length > 0 && (
+              <section>
+                <div className="flex items-center justify-between mb-3">
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-xs uppercase font-bold tracking-wider text-gap-orange">
+                      PERSISTED GAP REPORTS ({reports.length})
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setFilter("REPORTS")}
+                    className="font-mono text-xs font-semibold text-cobalt hover:underline"
+                  >
+                    VIEW ALL REPORTS →
+                  </button>
+                </div>
+                <div className="space-y-3">
+                  {reports.slice(0, 3).map((report) => (
+                    <ReportCard key={report.id} report={report} />
+                  ))}
+                </div>
+              </section>
+            )}
+
+            <section>
+              <div className="flex items-center justify-between mb-3">
+                <span className="font-mono text-xs uppercase font-bold tracking-wider text-navy/60 dark:text-[#829AB1]">
+                  CHAT SESSIONS ({sessions.length})
+                </span>
+              </div>
+              {filteredSessions.length > 0 ? (
+                <div className="space-y-4">
+                  {filteredSessions.map((session) => (
+                    <SessionCard key={session.sessionId} session={session} />
+                  ))}
+                </div>
+              ) : (
+                <div className="bg-white dark:bg-[#0E1A2B] border border-fog dark:border-[#1E3652] rounded-[8px] p-8 text-center shadow-xs">
+                  <p className="font-sans text-sm text-navy/60 dark:text-[#BAC7D5]">
+                    No chat sessions recorded yet.
+                  </p>
+                </div>
+              )}
+            </section>
+          </div>
         ) : filteredSessions.length > 0 ? (
-          /* Sessions List View */
+          /* Filtered Sessions List View (IN_PROGRESS / COMPLETED) */
           <div className="space-y-4">
             {filteredSessions.map((session) => (
               <SessionCard key={session.sessionId} session={session} />

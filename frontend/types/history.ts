@@ -21,3 +21,17 @@ export interface PracticeQueueItem {
   severity: "LOW" | "MEDIUM" | "HIGH";
   savedAt: string;
 }
+
+export interface UserReportHistoryItem {
+  id: string;
+  sessionId: string;
+  title: string;
+  topic: string;
+  versionNumber: number;
+  understandingScore: number;
+  masteryLevel: string;
+  gapsCount: number;
+  misconceptionsCount: number;
+  status: string;
+  createdAt: string;
+}

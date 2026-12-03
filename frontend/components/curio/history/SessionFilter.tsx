@@ -2,21 +2,24 @@
 
 import React from "react";
 
-export type HistoryFilterType = "ALL" | "IN_PROGRESS" | "COMPLETED" | "PRACTICE_QUEUE";
+export type HistoryFilterType = "ALL" | "REPORTS" | "IN_PROGRESS" | "COMPLETED" | "PRACTICE_QUEUE";
 
 export interface SessionFilterProps {
   activeFilter: HistoryFilterType;
   onFilterChange: (filter: HistoryFilterType) => void;
+  reportsCount: number;
   practiceQueueCount: number;
 }
 
 export function SessionFilter({
   activeFilter,
   onFilterChange,
+  reportsCount,
   practiceQueueCount,
 }: SessionFilterProps) {
-  const tabs: { key: HistoryFilterType; label: string; count?: number }[] = [
+  const tabs: { key: HistoryFilterType; label: string; count?: number; highlight?: boolean }[] = [
     { key: "ALL", label: "ALL" },
+    { key: "REPORTS", label: "GAP REPORTS", count: reportsCount, highlight: true },
     { key: "IN_PROGRESS", label: "IN PROGRESS" },
     { key: "COMPLETED", label: "COMPLETED" },
     { key: "PRACTICE_QUEUE", label: "PRACTICE QUEUE", count: practiceQueueCount },
@@ -40,7 +43,11 @@ export function SessionFilter({
             {tab.count !== undefined && tab.count > 0 && (
               <span
                 className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${
-                  isActive ? "bg-gap-orange text-white" : "bg-ice dark:bg-[#16273F] text-navy dark:text-[#F0F4F8]"
+                  isActive
+                    ? "bg-gap-orange text-white"
+                    : tab.highlight
+                    ? "bg-gap-orange/20 text-gap-orange border border-gap-orange/40"
+                    : "bg-ice dark:bg-[#16273F] text-navy dark:text-[#F0F4F8]"
                 }`}
               >
                 {tab.count}

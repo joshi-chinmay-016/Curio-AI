@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useState } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
@@ -8,9 +8,12 @@ import {
   Mic,
   BookOpen,
   FileText,
+  Download,
   Share2,
 } from "lucide-react";
 import { KeycapButton } from "@/components/curio/KeycapButton";
+import { downloadReportPdf } from "@/services/historyService";
+import { curioToast } from "@/components/curio/CurioToast";
 
 export interface GapReportHeaderProps {
   topicName: string;
@@ -18,6 +21,21 @@ export interface GapReportHeaderProps {
 }
 
 export function GapReportHeader({ topicName, sessionId }: GapReportHeaderProps) {
+  const [downloading, setDownloading] = useState(false);
+
+  const handleDownload = async () => {
+    if (downloading) return;
+    setDownloading(true);
+    try {
+      await downloadReportPdf(sessionId, topicName);
+      curioToast.success("GAP REPORT PDF DOWNLOADED");
+    } catch (err: any) {
+      curioToast.error("DOWNLOAD FAILED", err?.message || "Could not generate PDF");
+    } finally {
+      setDownloading(false);
+    }
+  };
+
   return (
     <header className="w-full bg-white dark:bg-[#080F1A] border-b border-fog dark:border-[#1E3652] px-4 md:px-6 py-3 flex items-center justify-between shadow-xs sticky top-0 z-30">
       <div className="flex items-center gap-3 md:gap-4 min-w-0">
@@ -41,6 +59,19 @@ export function GapReportHeader({ topicName, sessionId }: GapReportHeaderProps) 
       </div>
 
       <div className="flex items-center gap-2 shrink-0">
+        {/* DOWNLOAD PDF ACTION */}
+        <button
+          type="button"
+          onClick={handleDownload}
+          disabled={downloading}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-mono font-bold uppercase rounded-[4px] border border-gap-orange/60 bg-gap-orange/10 dark:bg-gap-orange/20 text-gap-orange hover:bg-gap-orange hover:text-white transition-all cursor-pointer disabled:opacity-50"
+          title="Download Feynman Gap Report as PDF"
+        >
+          <Download className={`w-3.5 h-3.5 ${downloading ? "animate-bounce" : ""}`} />
+          <span className="hidden sm:inline">{downloading ? "EXPORTING..." : "DOWNLOAD REPORT"}</span>
+          <span className="sm:hidden">{downloading ? "..." : "PDF"}</span>
+        </button>
+
         <Link
           href="/dashboard"
           className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-mono font-semibold uppercase text-navy/70 dark:text-[#F0F4F8]/70 hover:text-navy dark:hover:text-white hover:bg-ice dark:hover:bg-[#101F33] rounded-[4px] transition-colors"
