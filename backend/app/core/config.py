@@ -85,9 +85,12 @@ class Settings(BaseSettings):
     RETRIEVAL_RRF_K: int = 60  # Reciprocal Rank Fusion smoothing constant
 
     # Voice & Speech-to-Text Configuration
+    VOICE_STT_PROVIDER: str = "whisper"  # Options: "whisper", "elevenlabs"
+    VOICE_STT_FALLBACK_PROVIDER: str = ""  # Optional fallback STT (e.g. "elevenlabs")
     VOICE_WHISPER_MODEL: str = "base"
     VOICE_DEVICE: str = "cpu"
     VOICE_COMPUTE_TYPE: str = "int8"
+    ELEVENLABS_STT_MODEL_ID: str = "scribe_v1"
     VOICE_MAX_UPLOAD_SIZE: int = 10 * 1024 * 1024  # 10 MB audio max
     VOICE_MAX_AUDIO_DURATION_SECONDS: float = 300.0  # 5 minutes max
     VOICE_CONCURRENT_REQUEST_LIMIT: int = 2  # Concurrency throttle for CPU model inference
