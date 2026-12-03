@@ -135,7 +135,11 @@ class VoiceService:
         finally:
             container.close()
 
-    async def transcribe_upload(self, upload_file: UploadFile) -> TranscriptionResponse:
+    async def transcribe_upload(
+        self,
+        upload_file: UploadFile,
+        language: Optional[str] = None,
+    ) -> TranscriptionResponse:
         """
         Process an uploaded audio file and return the transcription result.
         
@@ -211,11 +215,17 @@ class VoiceService:
 
                 # Perform transcription
                 # vad_filter=True strips silence and improves processing speed
+                whisper_lang: Optional[str] = None
+                if language and language.strip():
+                    whisper_lang = language.strip().lower().split("-")[0]
+
                 try:
+                    transcribe_kwargs = {"beam_size": 1, "vad_filter": True}
+                    if whisper_lang:
+                        transcribe_kwargs["language"] = whisper_lang
                     segments, info = model.transcribe(
                         temp_path,
-                        beam_size=1,
-                        vad_filter=True,
+                        **transcribe_kwargs,
                     )
                     # Segments is a generator; consume it to extract text
                     text_parts = [segment.text for segment in segments]

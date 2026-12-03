@@ -91,6 +91,19 @@ class Settings(BaseSettings):
     VOICE_MAX_UPLOAD_SIZE: int = 10 * 1024 * 1024  # 10 MB audio max
     VOICE_MAX_AUDIO_DURATION_SECONDS: float = 300.0  # 5 minutes max
     VOICE_CONCURRENT_REQUEST_LIMIT: int = 2  # Concurrency throttle for CPU model inference
+
+    # ElevenLabs Text-to-Speech & Voice Configuration (Backend-Managed)
+    ELEVENLABS_API_KEY: str = ""
+    ELEVENLABS_VOICE_ID: str = ""
+    ELEVENLABS_MODEL_ID: str = "eleven_flash_v2_5"
+    ELEVENLABS_TTS_OUTPUT_FORMAT: str = "mp3_44100_128"
+    ELEVENLABS_TTS_TIMEOUT_SECONDS: float = 20.0
+    ELEVENLABS_VOICE_STABILITY: float = 0.45
+    ELEVENLABS_VOICE_SIMILARITY_BOOST: float = 0.78
+    ELEVENLABS_VOICE_STYLE: float = 0.25
+    ELEVENLABS_VOICE_SPEED: float = 1.0
+    ELEVENLABS_TEACHER_VOICE_ID: str = ""
+    ELEVENLABS_PROFESSOR_VOICE_ID: str = ""
     VOICE_ALLOWED_MIME_TYPES: List[str] = [
         "audio/webm",
         "audio/ogg",

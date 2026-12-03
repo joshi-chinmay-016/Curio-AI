@@ -71,8 +71,10 @@ function AudioLearningStage() {
   // Synchronized Character Animation & Audio Lifecycle Controller
   const {
     character,
+    characterId,
     animationState,
     isTeacherActive,
+    isGeneratingSpeech,
     isPlayingSpeech,
     currentSpeechText,
     spokenCharIndex,
@@ -85,6 +87,7 @@ function AudioLearningStage() {
     handleAnswerSubmit,
     handleEvaluationReceived,
     handleProfessorSkip,
+    handleSpeechLoading,
     handleSpeechStart,
     handleSpeechBoundary,
     handleSpeechEnd,
@@ -127,7 +130,7 @@ function AudioLearningStage() {
     };
   }, []);
 
-  // Speak AI response aloud through speechService and synchronize character animation and live captions
+  // Speak AI response aloud through ElevenLabs/speechService and synchronize character animation and live captions
   const speakAloud = useCallback(
     (text: string, onDone?: () => void) => {
       const cleanSpeech = sanitizeTextForSpeech(text);
@@ -136,10 +139,15 @@ function AudioLearningStage() {
         return;
       }
 
-      handleSpeechStart(cleanSpeech);
       const msgId = "audio_msg_" + Date.now();
 
       speechService.speak(msgId, cleanSpeech, {
+        character: characterId,
+        onLoadingStart: () => {
+          if (isMountedRef.current) {
+            handleSpeechLoading(cleanSpeech);
+          }
+        },
         onStart: () => {
           if (isMountedRef.current) {
             handleSpeechStart(cleanSpeech);
@@ -156,15 +164,16 @@ function AudioLearningStage() {
             onDone?.();
           }
         },
-        onError: () => {
+        onError: (err) => {
           if (isMountedRef.current) {
             handleSpeechInterrupt();
+            curioToast.error("VOICE PLAYBACK ERROR", err.message || "Could not play audio response.");
             onDone?.();
           }
         },
       });
     },
-    [handleSpeechStart, handleSpeechBoundary, handleSpeechEnd, handleSpeechInterrupt]
+    [characterId, handleSpeechLoading, handleSpeechStart, handleSpeechBoundary, handleSpeechEnd, handleSpeechInterrupt]
   );
 
   // 1. Session Setup and Start
