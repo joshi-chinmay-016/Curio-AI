@@ -67,6 +67,27 @@ class CurioEngine:
         response: AIResponse = final_state.get("response")
         state_updates: Optional[StateUpdates] = final_state.get("state_updates")
 
+        # 3b. Record LLM provider observability metadata on response
+        if response is not None:
+            meta = dict(response.metadata or {})
+            provider_used = getattr(
+                self.provider,
+                "last_provider_used",
+                getattr(self.provider, "provider_name", type(self.provider).__name__),
+            )
+            fallback_used = bool(getattr(self.provider, "last_fallback_used", False))
+            meta["llm_provider_used"] = provider_used
+            meta["llm_fallback_used"] = fallback_used
+            if fallback_used and getattr(self.provider, "last_fallback_reason", None):
+                meta["llm_fallback_reason"] = self.provider.last_fallback_reason
+            response.metadata = meta
+            logger.info(
+                "AI turn completed for session %s via provider=%s (fallback=%s)",
+                context.session_id,
+                provider_used,
+                fallback_used,
+            )
+
         # 4. Fallback resolution if a node did not emit state_updates
         if state_updates is None:
             state_updates = StateUpdates(

@@ -29,11 +29,23 @@ class Settings(BaseSettings):
     TEST_DATABASE_URL: str = ""
 
     # AI Keys and Model Settings
+    PRIMARY_LLM_PROVIDER: str = "groq"  # Options: "groq", "ollama", "mock"
+    FALLBACK_LLM_PROVIDER: str = "ollama"  # Options: "ollama", "groq", "mock", ""
+    LLM_FALLBACK_ENABLED: bool = True
+
     GROQ_API_KEY: str = ""
     GROQ_MODEL: str = "llama-3.3-70b-versatile"
     GROQ_MAX_TOKENS: int = 900
     GROQ_TIMEOUT_SECONDS: float = 30.0
     GROQ_MAX_RETRIES: int = 2
+
+    # Local Ollama Fallback Configuration
+    OLLAMA_BASE_URL: str = "http://localhost:11434"
+    OLLAMA_MODEL: str = "qwen3:4b"
+    OLLAMA_TIMEOUT_SECONDS: float = 60.0
+    OLLAMA_MAX_RETRIES: int = 1
+    OLLAMA_MAX_TOKENS: int = 900
+    OLLAMA_DISABLE_THINKING: bool = True
 
     # Authentication & Security
     SECRET_KEY: str = "curio-dev-secret-key-change-in-production"

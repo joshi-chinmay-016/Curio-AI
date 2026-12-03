@@ -22,6 +22,7 @@ from backend.app.schemas.common import (
     LearningStrategy,
 )
 from backend.app.ai.providers.base import BaseAIProvider
+from backend.app.ai.providers.factory import create_llm_provider
 from backend.app.ai.providers.groq_provider import GroqLLMProvider
 from backend.app.ai.engine import CurioEngine
 from backend.app.ai.schemas import (
@@ -64,7 +65,7 @@ class ChatService:
         self.turn_assessment_repo = turn_assessment_repo or TurnAssessmentRepository()
         self.teacher_intervention_repo = teacher_intervention_repo or TeacherInterventionRepository()
         self.concept_progress_repo = concept_progress_repo or ConceptProgressRepository()
-        self.ai_provider = ai_provider or GroqLLMProvider()
+        self.ai_provider = ai_provider or create_llm_provider()
         # Canonical AI Engine: ensure configured provider is passed if engine is not supplied
         self.ai_engine = ai_engine or CurioEngine(provider=self.ai_provider)
         # Retrieval service for RAG

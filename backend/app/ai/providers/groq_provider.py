@@ -1,16 +1,26 @@
 """
 Groq LLM Provider implementation for Curio AI.
-Provides real LLM inference using the official Groq SDK with graceful mock fallback.
+Provides real LLM inference using the official Groq SDK with classified errors
+or optional mock fallback when used standalone.
 """
-import json
 import logging
 import os
-import re
 from typing import Optional, Type
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from backend.app.ai.providers.base import BaseLLMProvider
+from backend.app.ai.providers.errors import (
+    LLMProviderError,
+    NonRetryableLLMError,
+    RetryableLLMError,
+)
 from backend.app.ai.providers.mock_provider import MockLLMProvider
+from backend.app.ai.providers.utils import (
+    build_structured_system_prompt,
+    clean_json_text,
+    resolve_text_system_prompt,
+    sanitize_provider_error,
+)
 from backend.app.core.config import settings
 
 logger = logging.getLogger("curio.ai.providers.groq")
@@ -22,12 +32,15 @@ class GroqLLMProvider(BaseLLMProvider):
     Supports structured Pydantic outputs and open-ended text generation.
     """
 
+    provider_name = "groq"
+
     def __init__(
         self,
         api_key: Optional[str] = None,
         model: Optional[str] = None,
         timeout: Optional[float] = None,
         max_retries: Optional[int] = None,
+        raise_on_error: bool = False,
     ):
         self.api_key = (
             api_key
@@ -53,8 +66,12 @@ class GroqLLMProvider(BaseLLMProvider):
             os.getenv("GROQ_MAX_TOKENS")
             or getattr(settings, "GROQ_MAX_TOKENS", 900)
         )
+        self.raise_on_error = raise_on_error
         self.mock_fallback = MockLLMProvider()
         self.client = None
+        self.last_provider_used = self.provider_name
+        self.last_fallback_used = False
+        self.last_fallback_reason = None
 
         if self.api_key:
             try:
@@ -64,31 +81,157 @@ class GroqLLMProvider(BaseLLMProvider):
                     timeout=self.timeout,
                     max_retries=self.max_retries,
                 )
-                logger.info("GroqLLMProvider successfully initialized with client (model=%s, max_tokens=%d).", self.model, self.max_tokens)
+                logger.info(
+                    "GroqLLMProvider successfully initialized with client (model=%s, max_tokens=%d).",
+                    self.model,
+                    self.max_tokens,
+                )
             except ImportError:
                 logger.warning("Groq package not installed; falling back to MockLLMProvider.")
             except Exception as e:
-                logger.warning("Failed to initialize Groq client (%s); falling back to MockLLMProvider.", type(e).__name__)
+                logger.warning(
+                    "Failed to initialize Groq client (%s); falling back to MockLLMProvider.",
+                    type(e).__name__,
+                )
         else:
-            logger.info("No GROQ_API_KEY found; operating in mock fallback mode.")
+            logger.info("No GROQ_API_KEY found; operating without live Groq client.")
 
     def _sanitize_error(self, e: Exception) -> str:
         """Sanitize error message to avoid leaking any credentials or tokens in logs."""
-        msg = str(e)
-        if self.api_key and self.api_key in msg:
-            msg = msg.replace(self.api_key, "[REDACTED]")
-        return msg
+        return sanitize_provider_error(e, self.api_key or "")
+
+    def _classify_exception(self, e: Exception) -> LLMProviderError:
+        """
+        Classify provider exceptions into RetryableLLMError vs NonRetryableLLMError.
+        Authentication errors (401/403) and invalid inputs (400/422) never trigger fallback.
+        Rate limits (429), timeouts, connection errors, and 5xx outages trigger fallback.
+        """
+        if isinstance(e, LLMProviderError):
+            return e
+
+        err_type = type(e).__name__
+        err_msg = self._sanitize_error(e)
+        err_lower = err_msg.lower()
+        status_code = getattr(e, "status_code", None)
+
+        # Auth & permission failures -> Non-Retryable
+        if (
+            status_code in (401, 403)
+            or "AuthenticationError" in err_type
+            or "PermissionDeniedError" in err_type
+            or "invalid_api_key" in err_lower
+            or "unauthorized" in err_lower
+        ):
+            return NonRetryableLLMError(
+                f"Groq authentication failed ({err_type}): check API credentials.",
+                provider_name=self.provider_name,
+                category="auth_error",
+            )
+
+        # Invalid request / input / model not found -> Non-Retryable
+        if (
+            status_code in (400, 422)
+            or "BadRequestError" in err_type
+            or "UnprocessableEntityError" in err_type
+        ):
+            return NonRetryableLLMError(
+                f"Groq rejected request ({err_type}): {err_msg}",
+                provider_name=self.provider_name,
+                category="invalid_input",
+            )
+
+        # Rate limits -> Retryable
+        if (
+            status_code == 429
+            or "RateLimitError" in err_type
+            or "rate_limit" in err_lower
+            or "rate limit" in err_lower
+            or "too many requests" in err_lower
+        ):
+            return RetryableLLMError(
+                f"Groq rate limit exceeded ({err_type}): {err_msg}",
+                provider_name=self.provider_name,
+                category="rate_limit",
+            )
+
+        # Timeouts -> Retryable
+        if (
+            "Timeout" in err_type
+            or isinstance(e, TimeoutError)
+            or "timed out" in err_lower
+            or "timeout" in err_lower
+        ):
+            return RetryableLLMError(
+                f"Groq request timed out ({err_type}): {err_msg}",
+                provider_name=self.provider_name,
+                category="timeout",
+            )
+
+        # Connection / DNS / Transport errors -> Retryable
+        if (
+            "Connection" in err_type
+            or "Connect" in err_type
+            or isinstance(e, ConnectionError)
+            or "connection" in err_lower
+            or "network" in err_lower
+        ):
+            return RetryableLLMError(
+                f"Groq connection failed ({err_type}): {err_msg}",
+                provider_name=self.provider_name,
+                category="connection_error",
+            )
+
+        # Temporary 5xx server / service errors -> Retryable
+        if (
+            (isinstance(status_code, int) and status_code >= 500)
+            or "InternalServerError" in err_type
+            or "ServiceUnavailable" in err_type
+            or "APIStatusError" in err_type
+            or "APIConnectionError" in err_type
+            or "overloaded" in err_lower
+            or "service unavailable" in err_lower
+        ):
+            return RetryableLLMError(
+                f"Groq service error ({err_type}): {err_msg}",
+                provider_name=self.provider_name,
+                category="service_error",
+            )
+
+        # Structured output parse / validation errors -> Retryable (fallback model can try)
+        if isinstance(e, ValidationError) or "json" in err_lower or "validation" in err_lower:
+            return RetryableLLMError(
+                f"Groq returned invalid structured output ({err_type}): {err_msg}",
+                provider_name=self.provider_name,
+                category="invalid_output",
+            )
+
+        # Anything else (e.g. TypeError, KeyError, application bug) is Non-Retryable
+        return NonRetryableLLMError(
+            f"Groq unexpected error ({err_type}): {err_msg}",
+            provider_name=self.provider_name,
+            category="application_error",
+        )
 
     def generate_structured(self, prompt: str, response_model: Type[BaseModel]) -> BaseModel:
-        if not self.client:
+        if not prompt or not str(prompt).strip():
+            if self.raise_on_error:
+                raise NonRetryableLLMError(
+                    "Prompt cannot be empty.",
+                    provider_name=self.provider_name,
+                    category="invalid_input",
+                )
             return self.mock_fallback.generate_structured(prompt, response_model)
 
-        schema_json = json.dumps(response_model.model_json_schema(), indent=2)
-        system_prompt = (
-            "You are a pedagogical AI system that strictly outputs valid JSON.\n"
-            f"You MUST conform to the following JSON schema:\n{schema_json}\n"
-            "Output ONLY the JSON object. Do not include markdown code block formatting or explanations."
-        )
+        if not self.client:
+            if self.raise_on_error:
+                raise RetryableLLMError(
+                    "Groq client is unavailable (missing GROQ_API_KEY or SDK).",
+                    provider_name=self.provider_name,
+                    category="client_unavailable",
+                )
+            return self.mock_fallback.generate_structured(prompt, response_model)
+
+        system_prompt = build_structured_system_prompt(response_model)
 
         try:
             try:
@@ -104,7 +247,6 @@ class GroqLLMProvider(BaseLLMProvider):
                     timeout=self.timeout,
                 )
             except Exception as e_rf:
-                # If json_object response_format failed (e.g. 400 Bad Request / json_validate_failed), retry without it
                 if "json_validate_failed" in str(e_rf) or "BadRequestError" in type(e_rf).__name__:
                     logger.info("Retrying structured generation without response_format constraint...")
                     response = self.client.chat.completions.create(
@@ -122,8 +264,12 @@ class GroqLLMProvider(BaseLLMProvider):
 
             raw_content = response.choices[0].message.content or "{}"
             cleaned_content = self._clean_json_text(raw_content)
-            return response_model.model_validate_json(cleaned_content)
+            result = response_model.model_validate_json(cleaned_content)
+            self.last_provider_used = self.provider_name
+            return result
         except Exception as e:
+            if self.raise_on_error:
+                raise self._classify_exception(e) from e
             logger.warning(
                 "Groq structured generation failed (%s: %s); falling back to mock.",
                 type(e).__name__,
@@ -132,20 +278,25 @@ class GroqLLMProvider(BaseLLMProvider):
             return self.mock_fallback.generate_structured(prompt, response_model)
 
     def generate_text(self, prompt: str) -> str:
-        if not self.client:
+        if not prompt or not str(prompt).strip():
+            if self.raise_on_error:
+                raise NonRetryableLLMError(
+                    "Prompt cannot be empty.",
+                    provider_name=self.provider_name,
+                    category="invalid_input",
+                )
             return self.mock_fallback.generate_text(prompt)
 
-        prompt_lower = prompt.lower()
-        if "mode: teacher" in prompt_lower or "expert, empathetic, and concise teacher" in prompt_lower:
-            system_prompt = (
-                "You are Curio acting as an expert, empathetic, and concise Teacher. "
-                "Teach ONLY the identified knowledge gap, keep it concise, and end with exactly ONE verification question testing the gap."
-            )
-        else:
-            system_prompt = (
-                "You are Curio, an inquisitive student learning from the user. "
-                "Output exactly ONE primary learning question. Do not lecture."
-            )
+        if not self.client:
+            if self.raise_on_error:
+                raise RetryableLLMError(
+                    "Groq client is unavailable (missing GROQ_API_KEY or SDK).",
+                    provider_name=self.provider_name,
+                    category="client_unavailable",
+                )
+            return self.mock_fallback.generate_text(prompt)
+
+        system_prompt = resolve_text_system_prompt(prompt)
 
         try:
             response = self.client.chat.completions.create(
@@ -159,8 +310,11 @@ class GroqLLMProvider(BaseLLMProvider):
                 timeout=self.timeout,
             )
             content = response.choices[0].message.content or ""
+            self.last_provider_used = self.provider_name
             return content.strip()
         except Exception as e:
+            if self.raise_on_error:
+                raise self._classify_exception(e) from e
             logger.warning(
                 "Groq text generation failed (%s: %s); falling back to mock.",
                 type(e).__name__,
@@ -171,18 +325,4 @@ class GroqLLMProvider(BaseLLMProvider):
     @staticmethod
     def _clean_json_text(raw: str) -> str:
         """Strip markdown fences if model outputs ```json ... ``` or wraps JSON in text."""
-        text = raw.strip()
-        if text.startswith("```json"):
-            text = text[7:]
-        elif text.startswith("```"):
-            text = text[3:]
-        if text.endswith("```"):
-            text = text[:-3]
-        text = text.strip()
-
-        # If text contains extra conversational wrapper, extract the outermost JSON object
-        if not (text.startswith("{") and text.endswith("}")):
-            match = re.search(r"(\{.*\})", text, re.DOTALL)
-            if match:
-                text = match.group(1).strip()
-        return text
+        return clean_json_text(raw, strip_thinking=True)
