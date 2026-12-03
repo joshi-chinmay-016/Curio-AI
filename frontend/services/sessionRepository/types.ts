@@ -63,6 +63,8 @@ export interface StoredSession {
   interruptedQuestion?: StoredQuestion;
   teacherIntervention?: StoredTeacherIntervention;
   injectedMistake?: InjectedMistakeState;
+  language?: string;
+  codeSwitching?: boolean;
   lastMistakeInjectedTurn?: number;
   consecutiveSuccesses: number;
   consecutiveFailures: number;
@@ -151,12 +153,18 @@ export interface SessionRepositorySummary {
   confidence?: number;
 }
 
+export interface SendMessageOptions {
+  signal?: AbortSignal;
+  language?: string;
+  codeSwitching?: boolean;
+}
+
 export interface SessionRepository {
-  createSession(topic: string, sourceType?: string, documentId?: string): Promise<StoredSession>;
+  createSession(topic: string, sourceType?: string, documentId?: string, options?: { language?: string; codeSwitching?: boolean }): Promise<StoredSession>;
   getSession(sessionId: string): Promise<StoredSession | null>;
   listSessions(): Promise<SessionRepositorySummary[]>;
   updateSession(sessionId: string, updates: Partial<StoredSession>): Promise<StoredSession>;
   deleteSession(sessionId: string): Promise<void>;
-  sendMessage(sessionId: string, content: string, inputType?: string): Promise<ChatTurnResponse>;
+  sendMessage(sessionId: string, content: string, inputType?: string, options?: SendMessageOptions): Promise<ChatTurnResponse>;
   endSession(sessionId: string): Promise<any>;
 }

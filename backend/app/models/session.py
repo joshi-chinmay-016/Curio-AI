@@ -1,5 +1,5 @@
 import uuid
-from sqlalchemy import Column, DateTime, ForeignKey, Integer, String, Float, JSON, func
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Float, JSON, func, text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 from backend.app.db.session import Base
@@ -47,5 +47,7 @@ class SessionState(Base):
     recent_strategy_history = Column(JSON, default=list, nullable=False)
     mode_switch_history = Column(JSON, default=list, nullable=False)
     concept_model = Column(JSON, nullable=True)
+    language = Column(String(16), default="en-IN", server_default="en-IN", nullable=False)
+    code_switching = Column(Boolean, default=False, server_default=text("false"), nullable=False)
 
     session = relationship("Session", back_populates="state")

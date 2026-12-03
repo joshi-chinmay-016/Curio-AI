@@ -44,6 +44,13 @@ if settings.BACKEND_CORS_ORIGINS:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=[
+            "X-TTS-Provider",
+            "X-TTS-Voice-Id",
+            "X-TTS-Model-Id",
+            "X-TTS-Language",
+            "X-TTS-Latency-Ms",
+        ],
     )
 
 # Performance timing and tracing middleware

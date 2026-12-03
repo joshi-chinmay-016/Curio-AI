@@ -1024,6 +1024,8 @@ class SessionInfo(BaseModel):
     source_mode: SourceMode = SourceMode.GENERAL
     document_id: Optional[str] = None
     document_version: Optional[str] = None
+    language: str = "en-IN"
+    code_switching: bool = False
 
     @field_validator("session_id", mode="before")
     @classmethod
@@ -1083,12 +1085,17 @@ class AIContext(BaseModel):
 
         document_id = data.get("document_id")
         document_version = data.get("document_version")
+        from backend.app.ai.languages import normalize_session_language
+        language = normalize_session_language(data.get("language"))
+        code_switching = bool(data.get("code_switching", False))
         session_info = SessionInfo(
             session_id=session_id,
             topic=topic,
             source_mode=source_mode,
             document_id=str(document_id) if document_id else None,
             document_version=str(document_version) if document_version else None,
+            language=language,
+            code_switching=code_switching,
         )
 
         current_mode = data.get("current_mode", Mode.STUDENT)
@@ -1155,6 +1162,14 @@ class AIContext(BaseModel):
     @property
     def topic(self) -> str:
         return self.session.topic
+
+    @property
+    def language(self) -> str:
+        return getattr(self.session, "language", "en-IN")
+
+    @property
+    def code_switching(self) -> bool:
+        return bool(getattr(self.session, "code_switching", False))
 
     @property
     def current_mode(self) -> Mode:

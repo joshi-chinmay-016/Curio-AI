@@ -8,10 +8,14 @@ Provides full Groq LLM-driven generation for:
 import logging
 import re
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
 
-from backend.app.ai.providers.groq_provider import GroqLLMProvider
+from backend.app.ai.providers.base import BaseAIProvider
+from backend.app.ai.providers.errors import AllLLMProvidersFailedError, NonRetryableLLMError
+from backend.app.ai.providers.factory import create_llm_provider
+from backend.app.ai.providers.ollama_provider import OllamaLLMProvider
+from backend.app.core.config import settings
 from backend.app.ai.mistake_injection import (
     MistakeInjectionEngine,
     InjectedMistakeState,
@@ -23,14 +27,33 @@ from backend.app.ai.mistake_injection import (
 logger = logging.getLogger("curio.api.guest_ai")
 
 router = APIRouter(tags=["Guest AI"])
-_provider: Optional[GroqLLMProvider] = None
+_provider: Optional[BaseAIProvider] = None
 
 
-def get_groq_provider() -> GroqLLMProvider:
+def get_llm_provider() -> BaseAIProvider:
     global _provider
     if _provider is None:
-        _provider = GroqLLMProvider()
+        _provider = create_llm_provider()
     return _provider
+
+
+# Backward compatible alias
+get_groq_provider = get_llm_provider
+
+
+@router.get("/ai/llm-health", tags=["Health"])
+def get_llm_health() -> Dict[str, Any]:
+    """Report active primary/fallback LLM provider configuration and Ollama health without secrets."""
+    ollama = OllamaLLMProvider()
+    ollama_status = ollama.check_health()
+    return {
+        "primary_provider": settings.PRIMARY_LLM_PROVIDER,
+        "fallback_provider": settings.FALLBACK_LLM_PROVIDER,
+        "fallback_enabled": settings.LLM_FALLBACK_ENABLED,
+        "groq_configured": bool(settings.GROQ_API_KEY),
+        "groq_model": settings.GROQ_MODEL,
+        "ollama": ollama_status,
+    }
 
 
 class GuestTurnRequest(BaseModel):
@@ -849,8 +872,12 @@ CRITICAL INSTRUCTIONS:
             ai_question = first_q
         if not ai_question.endswith("?"):
             ai_question += "?"
+    except AllLLMProvidersFailedError as e:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=e.message)
+    except NonRetryableLLMError as e:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(e))
     except Exception as e:
-        logger.warning("Groq guest generation failed (%s). Using fallback question.", e)
+        logger.warning("Guest LLM generation failed (%s). Using fallback question.", e)
         ai_question = f"I think I understand the general purpose so far, but I'm having trouble visualizing the mechanism. Could you walk me through how {topic} actually works step by step from the beginning?"
 
     # HARD PROGRAMMATIC TABULA RASA & ANTI-EXAMINER GUARD:

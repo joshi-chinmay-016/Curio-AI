@@ -1,12 +1,22 @@
 from datetime import datetime
 from typing import List, Optional
 from uuid import UUID
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 from backend.app.schemas.common import InputType, LearningMode, LearningStrategy
+from backend.app.ai.languages import normalize_session_language
 
 class MessageCreate(BaseModel):
     content: str
     input_type: InputType = InputType.TEXT
+    language: Optional[str] = None
+    code_switching: Optional[bool] = None
+
+    @field_validator("language", mode="before")
+    @classmethod
+    def validate_optional_language(cls, v):
+        if v is None:
+            return None
+        return normalize_session_language(v, strict=True)
 
 class MessageResponse(BaseModel):
     message_id: UUID

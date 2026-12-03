@@ -9,13 +9,24 @@ import { SessionMode } from "@/types/session";
 import { apiClient } from "@/services/apiClient";
 
 export class ApiSessionRepository implements SessionRepository {
-  async createSession(topic: string, sourceType: string = "GENERAL", documentId?: string): Promise<StoredSession> {
+  async createSession(
+    topic: string,
+    sourceType: string = "GENERAL",
+    documentId?: string,
+    options?: { language?: string; codeSwitching?: boolean }
+  ): Promise<StoredSession> {
     const payload: Record<string, any> = {
       topic: topic.trim(),
       source_type: sourceType,
     };
     if (documentId) {
       payload.document_id = documentId;
+    }
+    if (options?.language) {
+      payload.language = options.language;
+    }
+    if (options?.codeSwitching !== undefined) {
+      payload.code_switching = options.codeSwitching;
     }
 
     const data = await apiClient<any>("/sessions", {
@@ -95,6 +106,8 @@ export class ApiSessionRepository implements SessionRepository {
     if (updates.status !== undefined) payload.status = updates.status;
     if (updates.sourceType !== undefined) payload.source_type = updates.sourceType;
     if (updates.documentId !== undefined) payload.document_id = updates.documentId;
+    if (updates.language !== undefined) payload.language = updates.language;
+    if (updates.codeSwitching !== undefined) payload.code_switching = updates.codeSwitching;
 
     const data = await apiClient<any>(`/sessions/${sessionId}`, {
       method: "PATCH",
@@ -113,14 +126,20 @@ export class ApiSessionRepository implements SessionRepository {
   async sendMessage(
     sessionId: string,
     content: string,
-    inputType: string = "TEXT"
+    inputType: string = "TEXT",
+    options?: { signal?: AbortSignal; language?: string; codeSwitching?: boolean }
   ): Promise<ChatTurnResponse> {
+    const body: Record<string, any> = {
+      content,
+      input_type: inputType,
+    };
+    if (options?.language) body.language = options.language;
+    if (options?.codeSwitching !== undefined) body.code_switching = options.codeSwitching;
+
     return apiClient<ChatTurnResponse>(`/sessions/${sessionId}/messages`, {
       method: "POST",
-      body: JSON.stringify({
-        content,
-        input_type: inputType,
-      }),
+      signal: options?.signal,
+      body: JSON.stringify(body),
     });
   }
 
@@ -154,6 +173,8 @@ export class ApiSessionRepository implements SessionRepository {
       activeConcept: state.active_concept || data.topic,
       consecutiveSuccesses: state.consecutive_strong_answers || 0,
       consecutiveFailures: state.consecutive_weak_answers || 0,
+      language: state.language || data.language || "en-IN",
+      codeSwitching: typeof state.code_switching === "boolean" ? state.code_switching : Boolean(data.code_switching),
       messages: [],
     };
   }

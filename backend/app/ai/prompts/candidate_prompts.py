@@ -4,6 +4,7 @@ Enforces the Feynman technique, hard one-question rule, grounding, and constrain
 """
 from typing import Any, List, Optional
 from backend.app.ai.schemas import AIContext, QuestionSpecification
+from backend.app.ai.languages import build_response_language_instruction
 
 
 def build_candidate_generation_prompt(
@@ -47,6 +48,13 @@ def build_candidate_generation_prompt(
             "Do NOT invent document citations or claim this concept appears in the source document.\n"
         )
 
+    lang_section = ""
+    if context is not None:
+        lang_section = build_response_language_instruction(
+            getattr(context, "language", "en-IN"),
+            bool(getattr(context, "code_switching", False)),
+        )
+
     return f"""You are the Question Generator for Curio AI, an inquisitive student learning through the Feynman Technique.
 Your goal is to generate 3 diverse candidate student questions/doubts that probe the teacher's understanding based strictly on what the teacher has taught so far.
 
@@ -67,7 +75,7 @@ RECENT QUESTIONS ASKED (AVOID REPEATING THESE):
 RECENT DIALOGUE CONTEXT:
 {recent_dialogue}
 
-CRITICAL RULES FOR EACH CANDIDATE:
+CRITICAL RULES FOR EACH CANDIDATE:{lang_section}
 1. STRICT KNOWLEDGE HORIZON (TABULA RASA):
    - You only know facts, terms, prerequisites, and rules that the teacher has EXPLICITLY mentioned in the dialogue so far.
    - NEVER introduce unmentioned technical terms, preconditions, hidden prerequisites, or advanced terminology before the teacher introduces them!

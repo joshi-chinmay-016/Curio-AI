@@ -16,10 +16,15 @@ class ResilientSessionRepository implements SessionRepository {
     return false;
   }
 
-  async createSession(topic: string, sourceType?: string, documentId?: string) {
+  async createSession(
+    topic: string,
+    sourceType?: string,
+    documentId?: string,
+    options?: { language?: string; codeSwitching?: boolean }
+  ) {
     if (this.shouldUseApi()) {
       try {
-        const session = await this.apiRepo.createSession(topic, sourceType, documentId);
+        const session = await this.apiRepo.createSession(topic, sourceType, documentId, options);
         // Sync locally as well for offline safety
         await this.localRepo.updateSession(session.sessionId, session).catch(() => {});
         return session;
@@ -27,7 +32,7 @@ class ResilientSessionRepository implements SessionRepository {
         console.warn("[SessionRepository] API createSession failed, falling back to local:", err);
       }
     }
-    return this.localRepo.createSession(topic, sourceType, documentId);
+    return this.localRepo.createSession(topic, sourceType, documentId, options);
   }
 
   async getSession(sessionId: string) {
@@ -76,16 +81,24 @@ class ResilientSessionRepository implements SessionRepository {
     return this.localRepo.deleteSession(sessionId);
   }
 
-  async sendMessage(sessionId: string, content: string, inputType?: string) {
+  async sendMessage(
+    sessionId: string,
+    content: string,
+    inputType?: string,
+    options?: { signal?: AbortSignal; language?: string; codeSwitching?: boolean }
+  ) {
     if (this.shouldUseApi()) {
       try {
-        const res = await this.apiRepo.sendMessage(sessionId, content, inputType);
+        const res = await this.apiRepo.sendMessage(sessionId, content, inputType, options);
         return res;
-      } catch (err) {
+      } catch (err: any) {
+        if (err?.name === "AbortError" || options?.signal?.aborted) {
+          throw err;
+        }
         console.warn("[SessionRepository] API sendMessage failed, falling back to local:", err);
       }
     }
-    return this.localRepo.sendMessage(sessionId, content, inputType);
+    return this.localRepo.sendMessage(sessionId, content, inputType, options);
   }
 
   async endSession(sessionId: string) {

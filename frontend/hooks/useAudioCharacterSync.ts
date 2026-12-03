@@ -36,6 +36,7 @@ export function useAudioCharacterSync(config: AudioCharacterSyncConfig = {}) {
   );
   const [animationState, setAnimationState] = useState<CharacterAnimationState>("idle");
   const [isTeacherActive, setIsTeacherActive] = useState<boolean>(false);
+  const [isGeneratingSpeech, setIsGeneratingSpeech] = useState<boolean>(false);
   const [isPlayingSpeech, setIsPlayingSpeech] = useState<boolean>(false);
   const [currentSpeechText, setCurrentSpeechText] = useState<string>("");
   const [spokenCharIndex, setSpokenCharIndex] = useState<number>(0);
@@ -68,6 +69,7 @@ export function useAudioCharacterSync(config: AudioCharacterSyncConfig = {}) {
   useEffect(() => {
     const unsubscribe = speechService.subscribe((state) => {
       if (!isMountedRef.current) return;
+      setIsGeneratingSpeech(Boolean(state.isLoading));
       setIsPlayingSpeech(state.isPlaying);
       if (!state.isPlaying && (animationState === "speaking" || animationState === "explaining")) {
         setAnimationState("idle");
@@ -263,10 +265,20 @@ export function useAudioCharacterSync(config: AudioCharacterSyncConfig = {}) {
     [clearReactionTimer]
   );
 
+  // Speech Lifecycle: Generating Audio (ElevenLabs streaming fetch)
+  const handleSpeechLoading = useCallback((cleanText: string) => {
+    setCurrentSpeechText(cleanText);
+    setSpokenCharIndex(0);
+    setIsGeneratingSpeech(true);
+    setIsPlayingSpeech(false);
+    setAnimationState("thinking");
+  }, []);
+
   // Speech Lifecycle: Start Speaking
   const handleSpeechStart = useCallback((cleanText: string) => {
     setCurrentSpeechText(cleanText);
     setSpokenCharIndex(0);
+    setIsGeneratingSpeech(false);
     setIsPlayingSpeech(true);
     setAnimationState("speaking");
   }, []);
@@ -278,6 +290,7 @@ export function useAudioCharacterSync(config: AudioCharacterSyncConfig = {}) {
 
   // Speech Lifecycle: Speech Finished
   const handleSpeechEnd = useCallback(() => {
+    setIsGeneratingSpeech(false);
     setIsPlayingSpeech(false);
     setAnimationState("idle");
     setSpokenCharIndex(0);
@@ -286,6 +299,7 @@ export function useAudioCharacterSync(config: AudioCharacterSyncConfig = {}) {
   // Speech Lifecycle: Speech Interrupted or Errored
   const handleSpeechInterrupt = useCallback(() => {
     speechService.stop();
+    setIsGeneratingSpeech(false);
     setIsPlayingSpeech(false);
     setAnimationState("idle");
     setSpokenCharIndex(0);
@@ -299,6 +313,7 @@ export function useAudioCharacterSync(config: AudioCharacterSyncConfig = {}) {
       activeSessionIdRef.current = null;
       activeTurnIndexRef.current = 0;
       setMode(mode);
+      setIsGeneratingSpeech(false);
       setIsPlayingSpeech(false);
       setCurrentSpeechText("");
       setSpokenCharIndex(0);
@@ -312,6 +327,7 @@ export function useAudioCharacterSync(config: AudioCharacterSyncConfig = {}) {
     characterId,
     performanceState,
     animationState,
+    isGeneratingSpeech,
     isPlayingSpeech,
     isTeacherActive,
     clipboardMark,
@@ -328,6 +344,7 @@ export function useAudioCharacterSync(config: AudioCharacterSyncConfig = {}) {
     handleAnswerSubmit,
     handleEvaluationReceived,
     handleProfessorSkip,
+    handleSpeechLoading,
     handleSpeechStart,
     handleSpeechBoundary,
     handleSpeechEnd,

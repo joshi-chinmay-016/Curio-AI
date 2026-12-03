@@ -35,11 +35,23 @@ class Settings(BaseSettings):
     DATABASE_POOL_RECYCLE: int = 300
 
     # AI Keys and Model Settings
+    PRIMARY_LLM_PROVIDER: str = "groq"  # Options: "groq", "ollama", "mock"
+    FALLBACK_LLM_PROVIDER: str = "ollama"  # Options: "ollama", "groq", "mock", ""
+    LLM_FALLBACK_ENABLED: bool = True
+
     GROQ_API_KEY: str = ""
     GROQ_MODEL: str = "llama-3.3-70b-versatile"
     GROQ_MAX_TOKENS: int = 900
     GROQ_TIMEOUT_SECONDS: float = 30.0
     GROQ_MAX_RETRIES: int = 2
+
+    # Local Ollama Fallback Configuration
+    OLLAMA_BASE_URL: str = "http://localhost:11434"
+    OLLAMA_MODEL: str = "qwen3:4b"
+    OLLAMA_TIMEOUT_SECONDS: float = 60.0
+    OLLAMA_MAX_RETRIES: int = 1
+    OLLAMA_MAX_TOKENS: int = 900
+    OLLAMA_DISABLE_THINKING: bool = True
 
     # Authentication & Security
     SECRET_KEY: str = "curio-dev-secret-key-change-in-production"
@@ -79,12 +91,28 @@ class Settings(BaseSettings):
     RETRIEVAL_RRF_K: int = 60  # Reciprocal Rank Fusion smoothing constant
 
     # Voice & Speech-to-Text Configuration
+    VOICE_STT_PROVIDER: str = "whisper"  # Options: "whisper", "elevenlabs"
+    VOICE_STT_FALLBACK_PROVIDER: str = ""  # Optional fallback STT (e.g. "elevenlabs")
     VOICE_WHISPER_MODEL: str = "base"
     VOICE_DEVICE: str = "cpu"
     VOICE_COMPUTE_TYPE: str = "int8"
+    ELEVENLABS_STT_MODEL_ID: str = "scribe_v1"
     VOICE_MAX_UPLOAD_SIZE: int = 10 * 1024 * 1024  # 10 MB audio max
     VOICE_MAX_AUDIO_DURATION_SECONDS: float = 300.0  # 5 minutes max
     VOICE_CONCURRENT_REQUEST_LIMIT: int = 2  # Concurrency throttle for CPU model inference
+
+    # ElevenLabs Text-to-Speech & Voice Configuration (Backend-Managed)
+    ELEVENLABS_API_KEY: str = ""
+    ELEVENLABS_VOICE_ID: str = ""
+    ELEVENLABS_MODEL_ID: str = "eleven_flash_v2_5"
+    ELEVENLABS_TTS_OUTPUT_FORMAT: str = "mp3_44100_128"
+    ELEVENLABS_TTS_TIMEOUT_SECONDS: float = 20.0
+    ELEVENLABS_VOICE_STABILITY: float = 0.45
+    ELEVENLABS_VOICE_SIMILARITY_BOOST: float = 0.78
+    ELEVENLABS_VOICE_STYLE: float = 0.25
+    ELEVENLABS_VOICE_SPEED: float = 1.0
+    ELEVENLABS_TEACHER_VOICE_ID: str = ""
+    ELEVENLABS_PROFESSOR_VOICE_ID: str = ""
     VOICE_ALLOWED_MIME_TYPES: List[str] = [
         "audio/webm",
         "audio/ogg",

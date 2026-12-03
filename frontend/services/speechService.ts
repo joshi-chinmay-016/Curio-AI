@@ -1,5 +1,7 @@
 import { SpeechOptions, SpeechPlaybackState, SpeechProvider } from "@/types/speech";
 
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api/v1";
+
 /**
  * Sanitizes markdown content, code blocks, and formatting into clean,
  * natural text suitable for text-to-speech pronunciation.
@@ -50,11 +52,11 @@ export function sanitizeTextForSpeech(markdown: string): string {
 }
 
 /**
- * Browser implementation of SpeechProvider using the Web Speech API (speechSynthesis).
- * Modularized so alternative providers (e.g., self-hosted Piper TTS) can be swapped in.
+ * Browser fallback implementation of SpeechProvider using the Web Speech API (speechSynthesis).
  */
 export class BrowserSpeechService implements SpeechProvider {
   private activeMessageId: string | null = null;
+  private isCurrentlyLoading: boolean = false;
   private isCurrentlyPlaying: boolean = false;
   private isCurrentlyPaused: boolean = false;
   private listeners: Set<(state: SpeechPlaybackState) => void> = new Set();
@@ -95,11 +97,13 @@ export class BrowserSpeechService implements SpeechProvider {
 
   public subscribe(listener: (state: SpeechPlaybackState) => void): () => void {
     this.listeners.add(listener);
-    // Initial emit
     listener({
       activeMessageId: this.activeMessageId,
+      isLoading: this.isCurrentlyLoading,
       isPlaying: this.isCurrentlyPlaying,
       isPaused: this.isCurrentlyPaused,
+      provider: this.isCurrentlyPlaying ? "browser" : null,
+      error: null,
     });
 
     return () => {
@@ -107,11 +111,14 @@ export class BrowserSpeechService implements SpeechProvider {
     };
   }
 
-  private notify() {
+  private notify(error: string | null = null) {
     const state: SpeechPlaybackState = {
       activeMessageId: this.activeMessageId,
+      isLoading: this.isCurrentlyLoading,
       isPlaying: this.isCurrentlyPlaying,
       isPaused: this.isCurrentlyPaused,
+      provider: this.isCurrentlyPlaying || this.isCurrentlyLoading ? "browser" : null,
+      error,
     };
     this.listeners.forEach((l) => {
       try {
@@ -120,21 +127,28 @@ export class BrowserSpeechService implements SpeechProvider {
     });
   }
 
-  private selectVoice(): SpeechSynthesisVoice | null {
+  private selectVoice(language?: string): SpeechSynthesisVoice | null {
     if (!this.voices || this.voices.length === 0) {
       this.initVoices();
     }
     if (!this.voices || this.voices.length === 0) return null;
 
-    // Prefer high quality English voices (Google US English, Samantha, Microsoft Natural, etc.)
-    const preferredNames = ["natural", "google", "samantha", "daniel", "karen", "moira", "jenny"];
-    const englishVoices = this.voices.filter((v) => v.lang.startsWith("en"));
+    const targetLang = (language || "en-IN").toLowerCase();
+    const baseLang = targetLang.split("-")[0];
 
+    // Prefer exact regional match (e.g. en-IN, hi-IN)
+    const exactMatch = this.voices.find((v) => v.lang.toLowerCase() === targetLang);
+    if (exactMatch) return exactMatch;
+
+    const langVoices = this.voices.filter((v) => v.lang.toLowerCase().startsWith(baseLang));
+    const preferredNames = ["natural", "google", "ravi", "heera", "neerja", "samantha", "daniel"];
     for (const pref of preferredNames) {
-      const match = englishVoices.find((v) => v.name.toLowerCase().includes(pref));
+      const match = langVoices.find((v) => v.name.toLowerCase().includes(pref));
       if (match) return match;
     }
+    if (langVoices.length > 0) return langVoices[0];
 
+    const englishVoices = this.voices.filter((v) => v.lang.startsWith("en"));
     return englishVoices[0] || this.voices[0] || null;
   }
 
@@ -147,11 +161,9 @@ export class BrowserSpeechService implements SpeechProvider {
 
     const cleanText = sanitizeTextForSpeech(text);
     if (!cleanText) {
-      // Empty or code-only response: nothing to speak
       return;
     }
 
-    // If already speaking any message, cancel it first
     this.stop();
 
     const UtteranceClass =
@@ -167,16 +179,17 @@ export class BrowserSpeechService implements SpeechProvider {
     utterance.pitch = options.pitch ?? 1.0;
     utterance.volume = options.volume ?? 1.0;
 
-    const voice = this.selectVoice();
+    const voice = this.selectVoice(options.language);
     if (voice) {
       utterance.voice = voice;
       utterance.lang = voice.lang;
     } else {
-      utterance.lang = "en-US";
+      utterance.lang = options.language || "en-IN";
     }
 
     utterance.onstart = () => {
       this.activeMessageId = messageId;
+      this.isCurrentlyLoading = false;
       this.isCurrentlyPlaying = true;
       this.isCurrentlyPaused = false;
       this.notify();
@@ -185,6 +198,7 @@ export class BrowserSpeechService implements SpeechProvider {
 
     utterance.onend = () => {
       this.activeMessageId = null;
+      this.isCurrentlyLoading = false;
       this.isCurrentlyPlaying = false;
       this.isCurrentlyPaused = false;
       this.notify();
@@ -198,9 +212,9 @@ export class BrowserSpeechService implements SpeechProvider {
     };
 
     utterance.onerror = (event: SpeechSynthesisErrorEvent) => {
-      // Ignore "canceled" or "interrupted" event caused by intentional user stop
       if (event.error === "canceled" || event.error === "interrupted") {
         this.activeMessageId = null;
+        this.isCurrentlyLoading = false;
         this.isCurrentlyPlaying = false;
         this.isCurrentlyPaused = false;
         this.notify();
@@ -208,23 +222,20 @@ export class BrowserSpeechService implements SpeechProvider {
       }
 
       this.activeMessageId = null;
+      this.isCurrentlyLoading = false;
       this.isCurrentlyPlaying = false;
       this.isCurrentlyPaused = false;
-      this.notify();
       const err = new Error(`Speech synthesis error: ${event.error}`);
+      this.notify(err.message);
       options.onError?.(err);
     };
 
     this.currentUtterance = utterance;
 
-    // Ensure speechSynthesis is active and not paused by browser
-    if (typeof window !== "undefined" && window.speechSynthesis) {
-      if (window.speechSynthesis.paused) {
-        window.speechSynthesis.resume();
-      }
+    if (typeof window !== "undefined" && window.speechSynthesis && window.speechSynthesis.paused) {
+      window.speechSynthesis.resume();
     }
 
-    // A 60ms delay ensures previous cancel() fully releases in Chromium engines
     setTimeout(() => {
       try {
         if (typeof window !== "undefined" && window.speechSynthesis) {
@@ -246,6 +257,7 @@ export class BrowserSpeechService implements SpeechProvider {
     } catch {}
 
     this.activeMessageId = null;
+    this.isCurrentlyLoading = false;
     this.isCurrentlyPlaying = false;
     this.isCurrentlyPaused = false;
     this.notify();
@@ -270,5 +282,315 @@ export class BrowserSpeechService implements SpeechProvider {
   }
 }
 
+/**
+ * Primary Curio Speech Provider backed by ElevenLabs streaming (/voice/tts/stream),
+ * with duplicate suppression, AbortController cancellation for instant interruption,
+ * loading/error state broadcasting, and clean BrowserSpeechService fallback.
+ */
+export class CurioSpeechService implements SpeechProvider {
+  private browserFallback = new BrowserSpeechService();
+  private activeMessageId: string | null = null;
+  private activeText: string | null = null;
+  private isCurrentlyLoading: boolean = false;
+  private isCurrentlyPlaying: boolean = false;
+  private isCurrentlyPaused: boolean = false;
+  private activeProvider: "elevenlabs" | "browser" | null = null;
+  private lastError: string | null = null;
+  private listeners: Set<(state: SpeechPlaybackState) => void> = new Set();
+
+  private abortController: AbortController | null = null;
+  private currentAudio: HTMLAudioElement | null = null;
+  private currentObjectUrl: string | null = null;
+  private playbackGeneration: number = 0;
+
+  constructor() {
+    // Mirror browser fallback updates only when browser provider owns playback
+    this.browserFallback.subscribe((fbState) => {
+      if (this.activeProvider === "browser") {
+        this.activeMessageId = fbState.activeMessageId;
+        this.isCurrentlyLoading = fbState.isLoading;
+        this.isCurrentlyPlaying = fbState.isPlaying;
+        this.isCurrentlyPaused = fbState.isPaused;
+        this.lastError = fbState.error || null;
+        if (!fbState.isPlaying && !fbState.isLoading) {
+          this.activeProvider = null;
+          this.activeText = null;
+        }
+        this.notify();
+      }
+    });
+  }
+
+  public isSupported(): boolean {
+    if (typeof window === "undefined") return false;
+    return typeof Audio !== "undefined" || this.browserFallback.isSupported();
+  }
+
+  public getActiveMessageId(): string | null {
+    return this.activeMessageId;
+  }
+
+  public isPlaying(messageId?: string): boolean {
+    if (messageId) {
+      return this.isCurrentlyPlaying && this.activeMessageId === messageId;
+    }
+    return this.isCurrentlyPlaying;
+  }
+
+  public subscribe(listener: (state: SpeechPlaybackState) => void): () => void {
+    this.listeners.add(listener);
+    listener({
+      activeMessageId: this.activeMessageId,
+      isLoading: this.isCurrentlyLoading,
+      isPlaying: this.isCurrentlyPlaying,
+      isPaused: this.isCurrentlyPaused,
+      provider: this.activeProvider,
+      error: this.lastError,
+    });
+
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private notify() {
+    const state: SpeechPlaybackState = {
+      activeMessageId: this.activeMessageId,
+      isLoading: this.isCurrentlyLoading,
+      isPlaying: this.isCurrentlyPlaying,
+      isPaused: this.isCurrentlyPaused,
+      provider: this.activeProvider,
+      error: this.lastError,
+    };
+    this.listeners.forEach((l) => {
+      try {
+        l(state);
+      } catch {}
+    });
+  }
+
+  private cleanupAudioElement() {
+    if (this.currentAudio) {
+      try {
+        this.currentAudio.pause();
+        this.currentAudio.onplay = null;
+        this.currentAudio.onended = null;
+        this.currentAudio.onerror = null;
+        this.currentAudio.ontimeupdate = null;
+        this.currentAudio.src = "";
+      } catch {}
+      this.currentAudio = null;
+    }
+    if (this.currentObjectUrl) {
+      try {
+        URL.revokeObjectURL(this.currentObjectUrl);
+      } catch {}
+      this.currentObjectUrl = null;
+    }
+  }
+
+  public stop(): void {
+    this.playbackGeneration += 1;
+
+    if (this.abortController) {
+      try {
+        this.abortController.abort();
+      } catch {}
+      this.abortController = null;
+    }
+
+    this.cleanupAudioElement();
+    this.browserFallback.stop();
+
+    this.activeMessageId = null;
+    this.activeText = null;
+    this.isCurrentlyLoading = false;
+    this.isCurrentlyPlaying = false;
+    this.isCurrentlyPaused = false;
+    this.activeProvider = null;
+    this.notify();
+  }
+
+  public pause(): void {
+    if (this.activeProvider === "elevenlabs" && this.currentAudio) {
+      this.currentAudio.pause();
+      this.isCurrentlyPaused = true;
+      this.notify();
+    } else if (this.activeProvider === "browser") {
+      this.browserFallback.pause();
+    }
+  }
+
+  public resume(): void {
+    if (this.activeProvider === "elevenlabs" && this.currentAudio) {
+      this.currentAudio.play().catch(() => {});
+      this.isCurrentlyPaused = false;
+      this.notify();
+    } else if (this.activeProvider === "browser") {
+      this.browserFallback.resume();
+    }
+  }
+
+  public async speak(messageId: string, text: string, options: SpeechOptions = {}): Promise<void> {
+    const cleanText = sanitizeTextForSpeech(text);
+    if (!cleanText) {
+      return;
+    }
+
+    // Prevent duplicate concurrent requests for the exact same active utterance
+    if (
+      (this.isCurrentlyLoading || this.isCurrentlyPlaying) &&
+      this.activeMessageId === messageId &&
+      this.activeText === cleanText
+    ) {
+      return;
+    }
+
+    // Cancel any existing stream or audio playback immediately
+    this.stop();
+    const myGeneration = this.playbackGeneration;
+
+    const token =
+      typeof window !== "undefined" ? localStorage.getItem("curio_access_token") : null;
+    const shouldTryBackend =
+      options.preferBackendTTS !== false &&
+      Boolean(token) &&
+      typeof fetch === "function" &&
+      typeof Audio !== "undefined";
+
+    if (!shouldTryBackend) {
+      this.activeProvider = "browser";
+      this.activeMessageId = messageId;
+      this.activeText = cleanText;
+      return this.browserFallback.speak(messageId, cleanText, options);
+    }
+
+    const controller = new AbortController();
+    this.abortController = controller;
+    this.activeMessageId = messageId;
+    this.activeText = cleanText;
+    this.activeProvider = "elevenlabs";
+    this.isCurrentlyLoading = true;
+    this.isCurrentlyPlaying = false;
+    this.isCurrentlyPaused = false;
+    this.lastError = null;
+    this.notify();
+    options.onLoadingStart?.();
+
+    try {
+      const response = await fetch(`${API_BASE}/voice/tts/stream`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          text: cleanText,
+          character: options.character || "STUDENT",
+          language: options.language || "en-IN",
+          speed: options.rate,
+        }),
+        signal: controller.signal,
+      });
+
+      if (myGeneration !== this.playbackGeneration || controller.signal.aborted) {
+        return;
+      }
+
+      if (!response.ok) {
+        const errPayload = await response.json().catch(() => ({}));
+        throw new Error(errPayload.detail || `TTS HTTP ${response.status}`);
+      }
+
+      const audioBlob = await response.blob();
+      if (myGeneration !== this.playbackGeneration || controller.signal.aborted) {
+        return;
+      }
+
+      if (!audioBlob || audioBlob.size === 0) {
+        throw new Error("Received empty audio stream from ElevenLabs.");
+      }
+
+      const objectUrl = URL.createObjectURL(audioBlob);
+      this.currentObjectUrl = objectUrl;
+      const audio = new Audio(objectUrl);
+      this.currentAudio = audio;
+      audio.volume = options.volume ?? 1.0;
+
+      audio.onplay = () => {
+        if (myGeneration !== this.playbackGeneration) return;
+        this.isCurrentlyLoading = false;
+        this.isCurrentlyPlaying = true;
+        this.isCurrentlyPaused = false;
+        this.notify();
+        options.onStart?.();
+      };
+
+      audio.ontimeupdate = () => {
+        if (myGeneration !== this.playbackGeneration || !audio.duration || !isFinite(audio.duration)) {
+          return;
+        }
+        const ratio = Math.max(0, Math.min(1, audio.currentTime / audio.duration));
+        const approxCharIndex = Math.floor(ratio * cleanText.length);
+        options.onBoundary?.(approxCharIndex, 1);
+      };
+
+      audio.onended = () => {
+        if (myGeneration !== this.playbackGeneration) return;
+        this.cleanupAudioElement();
+        this.activeMessageId = null;
+        this.activeText = null;
+        this.isCurrentlyLoading = false;
+        this.isCurrentlyPlaying = false;
+        this.isCurrentlyPaused = false;
+        this.activeProvider = null;
+        this.notify();
+        options.onEnd?.();
+      };
+
+      audio.onerror = () => {
+        if (myGeneration !== this.playbackGeneration) return;
+        this.cleanupAudioElement();
+        const err = new Error("Audio element playback error.");
+        this.lastError = err.message;
+        this.activeMessageId = null;
+        this.activeText = null;
+        this.isCurrentlyLoading = false;
+        this.isCurrentlyPlaying = false;
+        this.activeProvider = null;
+        this.notify();
+        options.onError?.(err);
+      };
+
+      await audio.play();
+    } catch (err: any) {
+      if (myGeneration !== this.playbackGeneration || err?.name === "AbortError") {
+        // Intentional cancellation / interruption
+        return;
+      }
+
+      this.cleanupAudioElement();
+      this.isCurrentlyLoading = false;
+      this.isCurrentlyPlaying = false;
+      const errMsg = err?.message || "ElevenLabs TTS playback failed.";
+      this.lastError = errMsg;
+
+      if (options.allowBrowserFallback !== false && this.browserFallback.isSupported()) {
+        console.warn("[speechService] ElevenLabs TTS unavailable, using browser SpeechSynthesis fallback:", errMsg);
+        this.activeProvider = "browser";
+        this.notify();
+        await this.browserFallback.speak(messageId, cleanText, options);
+        return;
+      }
+
+      this.activeMessageId = null;
+      this.activeText = null;
+      this.activeProvider = null;
+      this.notify();
+      options.onError?.(err instanceof Error ? err : new Error(errMsg));
+    }
+  }
+}
+
 // Global singleton instance for the browser session
-export const speechService: SpeechProvider = new BrowserSpeechService();
+export const speechService: SpeechProvider = new CurioSpeechService();

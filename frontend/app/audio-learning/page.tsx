@@ -29,11 +29,14 @@ import { SessionSidebar } from "@/components/curio/session/SessionSidebar";
 import {
   AudioLearningMode,
   AudioSessionConfig,
+  AudioSessionLanguage,
   CharacterAnimationState,
   CharacterType,
+  SUPPORTED_AUDIO_LANGUAGES,
 } from "@/types/audioLearning";
 import { SessionSummary } from "@/types/history";
 import { speechService, sanitizeTextForSpeech } from "@/services/speechService";
+import { AudioTurnCoordinator, AudioCoordinatorSnapshot } from "@/services/audioStateManager";
 import { getSessionRepository, StoredSession } from "@/services/sessionRepository";
 import { curioToast } from "@/components/curio/CurioToast";
 
@@ -58,6 +61,8 @@ function AudioLearningStage() {
   const [activeConcept, setActiveConcept] = useState<string>("");
   const [documentId, setDocumentId] = useState<string | undefined>();
   const [documentName, setDocumentName] = useState<string | undefined>();
+  const [language, setLanguage] = useState<AudioSessionLanguage>("en-IN");
+  const [codeSwitching, setCodeSwitching] = useState<boolean>(false);
 
   // Collapsible sidebar & mobile drawer state
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
@@ -71,8 +76,10 @@ function AudioLearningStage() {
   // Synchronized Character Animation & Audio Lifecycle Controller
   const {
     character,
+    characterId,
     animationState,
     isTeacherActive,
+    isGeneratingSpeech,
     isPlayingSpeech,
     currentSpeechText,
     spokenCharIndex,
@@ -85,6 +92,7 @@ function AudioLearningStage() {
     handleAnswerSubmit,
     handleEvaluationReceived,
     handleProfessorSkip,
+    handleSpeechLoading,
     handleSpeechStart,
     handleSpeechBoundary,
     handleSpeechEnd,
@@ -118,65 +126,148 @@ function AudioLearningStage() {
   const [gaps, setGaps] = useState<string[]>([]);
 
   const isMountedRef = useRef<boolean>(true);
+  const coordinatorRef = useRef<AudioTurnCoordinator>(new AudioTurnCoordinator());
+  const [pipelineSnapshot, setPipelineSnapshot] = useState<AudioCoordinatorSnapshot>(
+    () => coordinatorRef.current.getSnapshot()
+  );
+  const [ttsProvider, setTtsProvider] = useState<"elevenlabs" | "browser" | null>(null);
 
   useEffect(() => {
     isMountedRef.current = true;
+    const unsubCoordinator = coordinatorRef.current.subscribe(setPipelineSnapshot);
+    const unsubSpeech = speechService.subscribe((speechState) => {
+      if (isMountedRef.current) {
+        setTtsProvider(speechState.provider ?? null);
+      }
+    });
     return () => {
       isMountedRef.current = false;
+      unsubCoordinator();
+      unsubSpeech();
       speechService.stop();
+      coordinatorRef.current.reset();
     };
   }, []);
 
-  // Speak AI response aloud through speechService and synchronize character animation and live captions
+  // Immediate interruption / barge-in handler: cancels pending requests, stops TTS, updates epoch
+  const handleInterruptSpeech = useCallback(() => {
+    speechService.stop();
+    coordinatorRef.current.interrupt();
+    handleSpeechInterrupt();
+    setIsBusyProcessing(false);
+  }, [handleSpeechInterrupt]);
+
+  const buildOpeningGreeting = useCallback(
+    (selectedMode: AudioLearningMode, sessionTopic: string, lang: AudioSessionLanguage): string => {
+      if (selectedMode === "STUDENT") {
+        switch (lang) {
+          case "hi":
+            return `नमस्ते! मैं लियो हूँ। क्या आप मुझे ${sessionTopic} के बारे में सरल शब्दों में समझा सकते हैं, और यह क्यों महत्वपूर्ण है?`;
+          case "kn":
+            return `ನಮಸ್ಕಾರ! ನಾನು ಲಿಯೋ. ದಯವಿಟ್ಟು ನನಗೆ ${sessionTopic} ಬಗ್ಗೆ ಸರಳವಾಗಿ ವಿವರಿಸುತ್ತೀರಾ, ಮತ್ತು ಅದು ಏಕೆ ಮುಖ್ಯ?`;
+          case "ta":
+            return `வணக்கம்! நான் லியோ. ${sessionTopic} பற்றி எனக்கு எளிமையாக விளக்க முடியுமா, மேலும் இது ஏன் முக்கியம்?`;
+          case "te":
+            return `నమస్కారం! నేను లియోను. ${sessionTopic} గురించి నాకు సులభంగా వివరించగలరా, మరియు ఇది ఎందుకు ముఖ్యం?`;
+          default:
+            return `Hi! I'm Leo. Can you teach me about ${sessionTopic}? What is it in simple terms, and why does it matter?`;
+        }
+      }
+      switch (lang) {
+        case "hi":
+          return `${sessionTopic} पर आपकी परीक्षा में स्वागत है। कृपया ${sessionTopic} का मूल सिद्धांत स्पष्ट रूप से समझाएं और एक ठोस उदाहरण दें।`;
+        case "kn":
+          return `${sessionTopic} ಕುರಿತ ಪರೀಕ್ಷೆಗೆ ಸ್ವಾಗತ. ದಯವಿಟ್ಟು ${sessionTopic} ನ ಮೂಲ ತತ್ವವನ್ನು ಸ್ಪಷ್ಟವಾಗಿ ವಿವರಿಸಿ ಮತ್ತು ಒಂದು ಉದಾಹರಣೆ ನೀಡಿ.`;
+        case "ta":
+          return `${sessionTopic} பற்றிய தேர்விற்கு வரவேற்கிறோம். ${sessionTopic}-இன் அடிப்படை செயல்முறையைத் தெளிவாக விளக்கி ஒரு உதாரணம் தருகிறீர்களா?`;
+        case "te":
+          return `${sessionTopic} పరీక్షకు స్వాగతం. దయచేసి ${sessionTopic} యొక్క ప్రాథమిక సూత్రాన్ని స్పష్టంగా వివరించి ఒక ఉదాహరణ ఇవ్వండి.`;
+        default:
+          return `Welcome to the examination on ${sessionTopic}. Let us begin with the core invariants. Can you clearly state the fundamental mechanism of ${sessionTopic} and provide a concrete example?`;
+      }
+    },
+    []
+  );
+
+  // Speak AI response aloud through ElevenLabs/speechService and synchronize character animation and live captions
   const speakAloud = useCallback(
-    (text: string, onDone?: () => void) => {
+    (text: string, onDone?: () => void, epoch?: number, overrideLanguage?: AudioSessionLanguage) => {
+      const activeEpoch = epoch ?? coordinatorRef.current.getTurnEpoch();
+      if (!coordinatorRef.current.isEpochCurrent(activeEpoch)) {
+        return;
+      }
+
       const cleanSpeech = sanitizeTextForSpeech(text);
       if (!cleanSpeech) {
+        coordinatorRef.current.clearToIdle(activeEpoch);
         onDone?.();
         return;
       }
 
-      handleSpeechStart(cleanSpeech);
+      coordinatorRef.current.beginGenerating(activeEpoch);
       const msgId = "audio_msg_" + Date.now();
 
       speechService.speak(msgId, cleanSpeech, {
+        character: characterId,
+        language: overrideLanguage || language,
+        onLoadingStart: () => {
+          if (isMountedRef.current && coordinatorRef.current.isEpochCurrent(activeEpoch)) {
+            coordinatorRef.current.beginGenerating(activeEpoch);
+            handleSpeechLoading(cleanSpeech);
+          }
+        },
         onStart: () => {
-          if (isMountedRef.current) {
+          if (isMountedRef.current && coordinatorRef.current.isEpochCurrent(activeEpoch)) {
+            coordinatorRef.current.beginSpeaking(activeEpoch);
             handleSpeechStart(cleanSpeech);
+          } else {
+            speechService.stop();
           }
         },
         onBoundary: (charIndex) => {
-          if (isMountedRef.current) {
+          if (isMountedRef.current && coordinatorRef.current.isEpochCurrent(activeEpoch)) {
             handleSpeechBoundary(charIndex);
           }
         },
         onEnd: () => {
-          if (isMountedRef.current) {
+          if (isMountedRef.current && coordinatorRef.current.isEpochCurrent(activeEpoch)) {
+            coordinatorRef.current.finishSpeaking(activeEpoch);
             handleSpeechEnd();
             onDone?.();
           }
         },
-        onError: () => {
-          if (isMountedRef.current) {
+        onError: (err) => {
+          if (isMountedRef.current && coordinatorRef.current.isEpochCurrent(activeEpoch)) {
+            coordinatorRef.current.setError(
+              err.message || "Could not play audio response.",
+              activeEpoch
+            );
             handleSpeechInterrupt();
+            curioToast.error("VOICE PLAYBACK ERROR", err.message || "Could not play audio response.");
             onDone?.();
           }
         },
       });
     },
-    [handleSpeechStart, handleSpeechBoundary, handleSpeechEnd, handleSpeechInterrupt]
+    [characterId, language, handleSpeechLoading, handleSpeechStart, handleSpeechBoundary, handleSpeechEnd, handleSpeechInterrupt]
   );
 
   // 1. Session Setup and Start
   const handleStartSession = async (config: AudioSessionConfig) => {
     setIsStartingSession(true);
     try {
+      const selectedLang: AudioSessionLanguage = config.language || "en-IN";
+      const selectedCS = Boolean(config.codeSwitching);
       const repo = getSessionRepository();
       const newSession = await repo.createSession(
         config.topic,
         config.sourceType,
-        config.documentId
+        config.documentId,
+        { language: selectedLang, codeSwitching: selectedCS }
       );
+
+      coordinatorRef.current.reset();
+      const startEpoch = coordinatorRef.current.getTurnEpoch();
 
       const createdId = newSession.sessionId;
       syncSetSessionId(createdId);
@@ -186,6 +277,8 @@ function AudioLearningStage() {
       setTopic(config.topic);
       setDocumentId(config.documentId);
       setDocumentName(config.documentName);
+      setLanguage(selectedLang);
+      setCodeSwitching(selectedCS);
       setConsecutiveUnanswered(0);
       setTotalQuestions(1);
       setTotalAnswered(0);
@@ -193,26 +286,10 @@ function AudioLearningStage() {
       setHasEndedByProfessor(false);
       setTurnIndex(1);
 
-      if (config.mode === "STUDENT") {
-        const initialGreeting = `Hi! I'm Leo. Can you teach me about ${config.topic}? What is it in simple terms, and why does it matter?`;
-        setActiveConcept(config.topic);
-        setSessionPhase("conversation");
-
-        // Speak student greeting aloud automatically
-        setTimeout(() => {
-          speakAloud(initialGreeting);
-        }, 350);
-      } else {
-        // Professor Mode
-        const initialQuestion = `Welcome to the examination on ${config.topic}. Let us begin with the core invariants. Can you clearly state the fundamental mechanism of ${config.topic} and provide a concrete example?`;
-        setActiveConcept(config.topic);
-        setSessionPhase("conversation");
-
-        // Speak professor's question aloud automatically
-        setTimeout(() => {
-          speakAloud(initialQuestion);
-        }, 350);
-      }
+      const initialLine = buildOpeningGreeting(config.mode, config.topic, selectedLang);
+      setActiveConcept(config.topic);
+      setSessionPhase("conversation");
+      speakAloud(initialLine, undefined, startEpoch, selectedLang);
     } catch (err: any) {
       console.error("Failed to start audio session:", err);
       curioToast.error("INITIALIZATION FAILED", err.message || "Could not start audio session.");
@@ -226,12 +303,22 @@ function AudioLearningStage() {
     if (!spokenText.trim() || isBusyProcessing) return;
 
     speechService.stop();
+    const { epoch, signal } = coordinatorRef.current.beginProcessing();
     setIsBusyProcessing(true);
     handleAnswerSubmit(mode);
 
     try {
       const repo = getSessionRepository();
-      const turnResult = await repo.sendMessage(sessionId, spokenText.trim(), "VOICE");
+      const turnResult = await repo.sendMessage(
+        sessionId,
+        spokenText.trim(),
+        "VOICE",
+        { signal, language, codeSwitching }
+      );
+
+      if (!isMountedRef.current || !coordinatorRef.current.isEpochCurrent(epoch)) {
+        return;
+      }
 
       setIsBusyProcessing(false);
 
@@ -263,14 +350,15 @@ function AudioLearningStage() {
         correctness
       );
 
-      // Show reaction before beginning speech
-      setTimeout(() => {
-        speakAloud(aiContent);
-      }, 600);
+      speakAloud(aiContent, undefined, epoch);
     } catch (err: any) {
+      if (err?.name === "AbortError" || !coordinatorRef.current.isEpochCurrent(epoch)) {
+        return;
+      }
       console.error("Message submission error:", err);
       setIsBusyProcessing(false);
       setAnimationState("error");
+      coordinatorRef.current.setError("Network error. Please tap the mic to try again.", epoch);
       curioToast.error("SUBMISSION ERROR", "Network error. Please tap the mic to try again.");
     }
   };
@@ -295,17 +383,23 @@ function AudioLearningStage() {
       const closingRemarks =
         "Three consecutive unanswered questions demonstrate that we have reached the limit of current preparation. I am concluding this examination now. Review your core concepts before testing again.";
 
-      speakAloud(closingRemarks, () => {
-        // After speech finishes, animate professor leaving and show summary
-        setAnimationState("leaving");
-        setTimeout(() => {
-          setSessionPhase("summary");
-        }, 1200);
-      });
+      const skipEpoch = coordinatorRef.current.getTurnEpoch();
+      speakAloud(
+        closingRemarks,
+        () => {
+          // After speech finishes, animate professor leaving and show summary
+          setAnimationState("leaving");
+          setTimeout(() => {
+            setSessionPhase("summary");
+          }, 1200);
+        },
+        skipEpoch
+      );
       return;
     }
 
     // Professor moves on to next question
+    const { epoch, signal } = coordinatorRef.current.beginProcessing();
     setIsBusyProcessing(true);
 
     try {
@@ -313,16 +407,25 @@ function AudioLearningStage() {
       const turnResult = await repo.sendMessage(
         sessionId,
         "I do not know the answer to this question. Please move on to the next question.",
-        "VOICE"
+        "VOICE",
+        { signal, language, codeSwitching }
       );
+
+      if (!isMountedRef.current || !coordinatorRef.current.isEpochCurrent(epoch)) {
+        return;
+      }
 
       setIsBusyProcessing(false);
       const aiContent = turnResult.ai_message.content;
 
       // Speak next question aloud automatically
-      speakAloud(aiContent);
+      speakAloud(aiContent, undefined, epoch);
     } catch (err: any) {
+      if (err?.name === "AbortError" || !coordinatorRef.current.isEpochCurrent(epoch)) {
+        return;
+      }
       setIsBusyProcessing(false);
+      coordinatorRef.current.setError("Could not advance to next question.", epoch);
       curioToast.error("ERROR", "Could not advance to next question.");
     }
   };
@@ -330,6 +433,7 @@ function AudioLearningStage() {
   // Explicit End Session
   const handleEndSession = async () => {
     speechService.stop();
+    coordinatorRef.current.reset();
     resetController(mode);
     try {
       const repo = getSessionRepository();
@@ -349,6 +453,7 @@ function AudioLearningStage() {
       if (!confirmLeave) return;
     }
     speechService.stop();
+    coordinatorRef.current.reset();
     resetController("STUDENT");
     setSessionPhase("setup");
     setSessionId("");
@@ -502,6 +607,13 @@ function AudioLearningStage() {
                     <span className="font-mono text-[10px] uppercase font-semibold text-navy/60 dark:text-[#F0F4F8]/60">
                       Turn {turnIndex}
                     </span>
+                    <span className="font-mono text-[10px] text-navy/40 dark:text-[#F0F4F8]/40">·</span>
+                    <span
+                      className="font-mono text-[10px] font-bold text-cobalt dark:text-sky-300"
+                      title={SUPPORTED_AUDIO_LANGUAGES.find((l) => l.code === language)?.label}
+                    >
+                      {language}{codeSwitching ? " · Bilingual" : ""}
+                    </span>
                   </div>
 
                   <button
@@ -538,22 +650,42 @@ function AudioLearningStage() {
                   captionText={isPlayingSpeech ? currentSpeechText : ""}
                   spokenCharIndex={spokenCharIndex}
                   onReplaySpeech={() => speakAloud(currentSpeechText)}
-                  onStopSpeech={() => speechService.stop()}
+                  onStopSpeech={() => handleInterruptSpeech()}
                 />
 
                 {/* Speech-to-Speech Audio Controls (No Transcript Input) */}
                 <AudioControls
                   onSendAnswer={handleSendAnswer}
                   onSkipQuestion={mode === "PROFESSOR" ? handleSkipQuestion : undefined}
+                  onInterruptSpeech={handleInterruptSpeech}
+                  pipelineState={pipelineSnapshot.state}
+                  ttsProvider={ttsProvider}
+                  audioError={pipelineSnapshot.errorMessage}
                   isBusyProcessing={isBusyProcessing}
+                  isGeneratingSpeech={isGeneratingSpeech}
                   isPlayingSpeech={isPlayingSpeech}
                   isProfessorMode={mode === "PROFESSOR"}
+                  language={language}
                   onRecordingStateChange={(rec) => {
-                    if (rec) handleRecordingStart();
-                    else handleRecordingStop();
+                    if (rec) {
+                      coordinatorRef.current.beginListening();
+                      handleRecordingStart();
+                    } else {
+                      handleRecordingStop();
+                      if (coordinatorRef.current.getState() === "LISTENING") {
+                        coordinatorRef.current.clearToIdle();
+                      }
+                    }
                   }}
                   onTranscribingStateChange={(trans) => {
                     if (trans) handleTranscriptionStart();
+                  }}
+                  onErrorStateChange={(errMsg) => {
+                    if (errMsg) {
+                      coordinatorRef.current.setError(errMsg);
+                    } else if (coordinatorRef.current.getState() === "ERROR") {
+                      coordinatorRef.current.clearToIdle();
+                    }
                   }}
                 />
               </div>
