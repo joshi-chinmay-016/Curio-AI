@@ -301,6 +301,8 @@ export class CurioSpeechService implements SpeechProvider {
   private abortController: AbortController | null = null;
   private currentAudio: HTMLAudioElement | null = null;
   private currentObjectUrl: string | null = null;
+  private currentMediaSource: MediaSource | null = null;
+  private currentStreamReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
   private playbackGeneration: number = 0;
 
   constructor() {
@@ -370,6 +372,20 @@ export class CurioSpeechService implements SpeechProvider {
   }
 
   private cleanupAudioElement() {
+    if (this.currentStreamReader) {
+      try {
+        this.currentStreamReader.cancel().catch(() => {});
+      } catch {}
+      this.currentStreamReader = null;
+    }
+    if (this.currentMediaSource) {
+      try {
+        if (this.currentMediaSource.readyState === "open") {
+          this.currentMediaSource.endOfStream();
+        }
+      } catch {}
+      this.currentMediaSource = null;
+    }
     if (this.currentAudio) {
       try {
         this.currentAudio.pause();
@@ -507,67 +523,90 @@ export class CurioSpeechService implements SpeechProvider {
         console.warn("[speechService]", ttsWarning);
       }
 
-      const audioBlob = await response.blob();
-      if (myGeneration !== this.playbackGeneration || controller.signal.aborted) {
-        return;
-      }
+      const canStreamMediaSource =
+        typeof MediaSource !== "undefined" &&
+        typeof MediaSource.isTypeSupported === "function" &&
+        MediaSource.isTypeSupported("audio/mpeg") &&
+        Boolean(response.body) &&
+        typeof response.body?.getReader === "function";
 
-      if (!audioBlob || audioBlob.size === 0) {
-        throw new Error("Received empty audio stream from ElevenLabs.");
-      }
+      const attachAudioHandlers = (audio: HTMLAudioElement) => {
+        audio.onplay = () => {
+          if (myGeneration !== this.playbackGeneration) return;
+          this.isCurrentlyLoading = false;
+          this.isCurrentlyPlaying = true;
+          this.isCurrentlyPaused = false;
+          this.notify();
+          options.onStart?.();
+        };
 
-      const objectUrl = URL.createObjectURL(audioBlob);
-      this.currentObjectUrl = objectUrl;
-      const audio = new Audio(objectUrl);
-      this.currentAudio = audio;
-      audio.volume = options.volume ?? 1.0;
+        audio.ontimeupdate = () => {
+          if (myGeneration !== this.playbackGeneration) {
+            return;
+          }
+          // While MSE is streaming, duration may briefly be Infinity; fall back to ~14 chars/sec spoken pace
+          const ratio =
+            audio.duration && isFinite(audio.duration)
+              ? Math.max(0, Math.min(1, audio.currentTime / audio.duration))
+              : Math.max(0, Math.min(0.95, audio.currentTime / Math.max(2, cleanText.length / 14)));
+          const approxCharIndex = Math.floor(ratio * cleanText.length);
+          options.onBoundary?.(approxCharIndex, 1);
+        };
 
-      audio.onplay = () => {
-        if (myGeneration !== this.playbackGeneration) return;
-        this.isCurrentlyLoading = false;
-        this.isCurrentlyPlaying = true;
-        this.isCurrentlyPaused = false;
-        this.notify();
-        options.onStart?.();
+        audio.onended = () => {
+          if (myGeneration !== this.playbackGeneration) return;
+          this.cleanupAudioElement();
+          this.activeMessageId = null;
+          this.activeText = null;
+          this.isCurrentlyLoading = false;
+          this.isCurrentlyPlaying = false;
+          this.isCurrentlyPaused = false;
+          this.activeProvider = null;
+          this.notify();
+          options.onEnd?.();
+        };
+
+        audio.onerror = () => {
+          if (myGeneration !== this.playbackGeneration) return;
+          this.cleanupAudioElement();
+          const err = new Error("Audio element playback error.");
+          this.lastError = err.message;
+          this.activeMessageId = null;
+          this.activeText = null;
+          this.isCurrentlyLoading = false;
+          this.isCurrentlyPlaying = false;
+          this.activeProvider = null;
+          this.notify();
+          options.onError?.(err);
+        };
       };
 
-      audio.ontimeupdate = () => {
-        if (myGeneration !== this.playbackGeneration || !audio.duration || !isFinite(audio.duration)) {
+      if (canStreamMediaSource && response.body) {
+        await this.playStreamingMediaSource(
+          response.body,
+          myGeneration,
+          controller.signal,
+          options.volume ?? 1.0,
+          attachAudioHandlers
+        );
+      } else {
+        const audioBlob = await response.blob();
+        if (myGeneration !== this.playbackGeneration || controller.signal.aborted) {
           return;
         }
-        const ratio = Math.max(0, Math.min(1, audio.currentTime / audio.duration));
-        const approxCharIndex = Math.floor(ratio * cleanText.length);
-        options.onBoundary?.(approxCharIndex, 1);
-      };
 
-      audio.onended = () => {
-        if (myGeneration !== this.playbackGeneration) return;
-        this.cleanupAudioElement();
-        this.activeMessageId = null;
-        this.activeText = null;
-        this.isCurrentlyLoading = false;
-        this.isCurrentlyPlaying = false;
-        this.isCurrentlyPaused = false;
-        this.activeProvider = null;
-        this.notify();
-        options.onEnd?.();
-      };
+        if (!audioBlob || audioBlob.size === 0) {
+          throw new Error("Received empty audio stream from ElevenLabs.");
+        }
 
-      audio.onerror = () => {
-        if (myGeneration !== this.playbackGeneration) return;
-        this.cleanupAudioElement();
-        const err = new Error("Audio element playback error.");
-        this.lastError = err.message;
-        this.activeMessageId = null;
-        this.activeText = null;
-        this.isCurrentlyLoading = false;
-        this.isCurrentlyPlaying = false;
-        this.activeProvider = null;
-        this.notify();
-        options.onError?.(err);
-      };
-
-      await audio.play();
+        const objectUrl = URL.createObjectURL(audioBlob);
+        this.currentObjectUrl = objectUrl;
+        const audio = new Audio(objectUrl);
+        this.currentAudio = audio;
+        audio.volume = options.volume ?? 1.0;
+        attachAudioHandlers(audio);
+        await audio.play();
+      }
     } catch (err: any) {
       if (myGeneration !== this.playbackGeneration || err?.name === "AbortError") {
         // Intentional cancellation / interruption
@@ -594,6 +633,143 @@ export class CurioSpeechService implements SpeechProvider {
       this.notify();
       options.onError?.(err instanceof Error ? err : new Error(errMsg));
     }
+  }
+
+  private async playStreamingMediaSource(
+    body: ReadableStream<Uint8Array>,
+    myGeneration: number,
+    signal: AbortSignal,
+    volume: number,
+    attachAudioHandlers: (audio: HTMLAudioElement) => void
+  ): Promise<void> {
+    const mediaSource = new MediaSource();
+    this.currentMediaSource = mediaSource;
+    const objectUrl = URL.createObjectURL(mediaSource);
+    this.currentObjectUrl = objectUrl;
+
+    const audio = new Audio(objectUrl);
+    this.currentAudio = audio;
+    audio.volume = volume;
+    attachAudioHandlers(audio);
+
+    const reader = body.getReader();
+    this.currentStreamReader = reader;
+
+    await new Promise<void>((resolvePlayStarted, rejectPlayStarted) => {
+      let playStarted = false;
+      let settled = false;
+
+      const failStart = (err: unknown) => {
+        if (!settled) {
+          settled = true;
+          rejectPlayStarted(err instanceof Error ? err : new Error(String(err)));
+        }
+      };
+
+      const finishStart = () => {
+        if (!settled) {
+          settled = true;
+          resolvePlayStarted();
+        }
+      };
+
+      const onSourceOpen = async () => {
+        try {
+          if (myGeneration !== this.playbackGeneration || signal.aborted) {
+            finishStart();
+            return;
+          }
+
+          const sourceBuffer = mediaSource.addSourceBuffer("audio/mpeg");
+          let totalBytes = 0;
+
+          const appendChunk = (chunk: Uint8Array) =>
+            new Promise<void>((resolveAppend, rejectAppend) => {
+              if (mediaSource.readyState !== "open" || signal.aborted || myGeneration !== this.playbackGeneration) {
+                resolveAppend();
+                return;
+              }
+              const handleEnd = () => {
+                sourceBuffer.removeEventListener("updateend", handleEnd);
+                sourceBuffer.removeEventListener("error", handleErr);
+                resolveAppend();
+              };
+              const handleErr = (ev: Event) => {
+                sourceBuffer.removeEventListener("updateend", handleEnd);
+                sourceBuffer.removeEventListener("error", handleErr);
+                rejectAppend(new Error(`SourceBuffer error: ${ev.type}`));
+              };
+              sourceBuffer.addEventListener("updateend", handleEnd);
+              sourceBuffer.addEventListener("error", handleErr);
+              const copy = new Uint8Array(chunk.byteLength);
+              copy.set(chunk);
+              sourceBuffer.appendBuffer(copy.buffer);
+            });
+
+          while (true) {
+            if (myGeneration !== this.playbackGeneration || signal.aborted) {
+              break;
+            }
+            const { value, done } = await reader.read();
+            if (done) {
+              break;
+            }
+            if (!value || value.byteLength === 0) {
+              continue;
+            }
+            totalBytes += value.byteLength;
+            await appendChunk(value);
+
+            // Start playback immediately on the very first buffered audio chunk
+            if (!playStarted && myGeneration === this.playbackGeneration && !signal.aborted) {
+              playStarted = true;
+              try {
+                await audio.play();
+                finishStart();
+              } catch (playErr) {
+                failStart(playErr);
+                return;
+              }
+            }
+          }
+
+          if (this.currentStreamReader === reader) {
+            this.currentStreamReader = null;
+          }
+
+          if (myGeneration !== this.playbackGeneration || signal.aborted) {
+            finishStart();
+            return;
+          }
+
+          if (totalBytes === 0) {
+            failStart(new Error("Received empty audio stream from ElevenLabs."));
+            return;
+          }
+
+          if (mediaSource.readyState === "open" && !sourceBuffer.updating) {
+            try {
+              mediaSource.endOfStream();
+            } catch {}
+          }
+          finishStart();
+        } catch (streamErr) {
+          if (playStarted) {
+            // Stream cut mid-playback: close out gracefully rather than double-playing fallback
+            try {
+              if (mediaSource.readyState === "open") {
+                mediaSource.endOfStream();
+              }
+            } catch {}
+            finishStart();
+          } else {
+            failStart(streamErr);
+          }
+        }
+      };
+
+      mediaSource.addEventListener("sourceopen", onSourceOpen, { once: true });
+    });
   }
 }
 

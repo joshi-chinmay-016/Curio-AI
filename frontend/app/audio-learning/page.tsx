@@ -17,6 +17,8 @@ import {
   ExternalLink,
   Clock,
   Loader2,
+  Pause,
+  Play,
 } from "lucide-react";
 import { ProtectedRoute } from "@/components/curio/auth/ProtectedRoute";
 import { DiagonalSweepTransition } from "@/components/curio/DiagonalSweepTransition";
@@ -50,6 +52,7 @@ function detectClientTextLanguage(text: string): string | undefined {
 import { SessionSummary } from "@/types/history";
 import { speechService, sanitizeTextForSpeech } from "@/services/speechService";
 import { AudioTurnCoordinator, AudioCoordinatorSnapshot } from "@/services/audioStateManager";
+import { isRepeatRequestPhrase } from "@/services/voiceTurnEngine";
 import { getSessionRepository, StoredSession } from "@/services/sessionRepository";
 import { curioToast } from "@/components/curio/CurioToast";
 
@@ -127,6 +130,7 @@ function AudioLearningStage() {
 
   const [isBusyProcessing, setIsBusyProcessing] = useState<boolean>(false);
   const [isStartingSession, setIsStartingSession] = useState<boolean>(false);
+  const [isSessionPaused, setIsSessionPaused] = useState<boolean>(false);
 
   // Performance Stats
   const [turnIndex, setTurnIndex] = useState<number>(1);
@@ -140,6 +144,9 @@ function AudioLearningStage() {
   const [gaps, setGaps] = useState<string[]>([]);
 
   const isMountedRef = useRef<boolean>(true);
+  const lastSpokenQuestionRef = useRef<string>("");
+  const lastSpokenLangRef = useRef<AudioSessionLanguage>("en-IN");
+  const lastSpokenCharacterRef = useRef<CharacterId>("STUDENT");
   const coordinatorRef = useRef<AudioTurnCoordinator>(new AudioTurnCoordinator());
   const [pipelineSnapshot, setPipelineSnapshot] = useState<AudioCoordinatorSnapshot>(
     () => coordinatorRef.current.getSnapshot()
@@ -171,6 +178,24 @@ function AudioLearningStage() {
     setIsBusyProcessing(false);
   }, [handleSpeechInterrupt]);
 
+  // Temporarily pause or resume the active audio session without losing state
+  const handleToggleSessionPause = useCallback(() => {
+    setIsSessionPaused((prev) => {
+      const nextPaused = !prev;
+      if (nextPaused) {
+        speechService.stop();
+        coordinatorRef.current.interrupt();
+        handleSpeechInterrupt();
+        setIsBusyProcessing(false);
+        curioToast.info("SESSION PAUSED", "Microphone and AI speech are paused.");
+      } else {
+        coordinatorRef.current.clearToIdle();
+        curioToast.success("SESSION RESUMED", "You can continue speaking whenever ready.");
+      }
+      return nextPaused;
+    });
+  }, [handleSpeechInterrupt]);
+
   const buildOpeningGreeting = useCallback(
     (selectedMode: AudioLearningMode, sessionTopic: string, lang: AudioSessionLanguage): string => {
       if (selectedMode === "STUDENT") {
@@ -184,7 +209,7 @@ function AudioLearningStage() {
           case "te":
             return `నమస్కారం! నేను లియోను. ${sessionTopic} గురించి నాకు సులభంగా వివరించగలరా, మరియు ఇది ఎందుకు ముఖ్యం?`;
           default:
-            return `Hi! I'm Leo. Can you teach me about ${sessionTopic}? What is it in simple terms, and why does it matter?`;
+            return `Hey! I'm Leo, and I'm trying to wrap my head around ${sessionTopic}. In plain words, what's the core idea and why does it matter?`;
         }
       }
       switch (lang) {
@@ -197,7 +222,7 @@ function AudioLearningStage() {
         case "te":
           return `${sessionTopic} పరీక్షకు స్వాగతం. దయచేసి ${sessionTopic} యొక్క ప్రాథమిక సూత్రాన్ని స్పష్టంగా వివరించి ఒక ఉదాహరణ ఇవ్వండి.`;
         default:
-          return `Welcome to the examination on ${sessionTopic}. Let us begin with the core invariants. Can you clearly state the fundamental mechanism of ${sessionTopic} and provide a concrete example?`;
+          return `Welcome to your live session on ${sessionTopic}. Let's dive right in — how does the core mechanism work, and what concrete example proves it?`;
       }
     },
     []
@@ -210,7 +235,8 @@ function AudioLearningStage() {
       onDone?: () => void,
       epoch?: number,
       overrideLanguage?: AudioSessionLanguage,
-      overrideCharacter?: CharacterId
+      overrideCharacter?: CharacterId,
+      recordAsLastQuestion: boolean = true
     ) => {
       const activeEpoch = epoch ?? coordinatorRef.current.getTurnEpoch();
       if (!coordinatorRef.current.isEpochCurrent(activeEpoch)) {
@@ -237,6 +263,12 @@ function AudioLearningStage() {
               : language !== "auto"
               ? language
               : "en-IN");
+
+      if (recordAsLastQuestion) {
+        lastSpokenQuestionRef.current = cleanSpeech;
+        lastSpokenLangRef.current = rawSpeakLang as AudioSessionLanguage;
+        lastSpokenCharacterRef.current = targetCharacter;
+      }
 
       speechService.speak(msgId, cleanSpeech, {
         character: targetCharacter,
@@ -325,6 +357,8 @@ function AudioLearningStage() {
       setTotalAnswered(0);
       setTotalSkipped(0);
       setHasEndedByProfessor(false);
+      setIsSessionPaused(false);
+      lastSpokenQuestionRef.current = "";
       setTurnIndex(1);
 
       const initialLine = buildOpeningGreeting(config.mode, config.topic, "en-IN");
@@ -347,7 +381,33 @@ function AudioLearningStage() {
 
   // 2. User Speaks Answer (Audio is captured and auto-submitted directly to API)
   const handleSendAnswer = async (spokenText: string, sttDetectedLanguage?: string) => {
-    if (!spokenText.trim() || isBusyProcessing) return;
+    const cleanInput = spokenText.trim();
+    if (!cleanInput || !sessionId) return;
+
+    if (isSessionPaused) {
+      setIsSessionPaused(false);
+    }
+
+    // Intercept explicit "repeat that / say again" requests and replay the previous AI utterance cleanly
+    if (isRepeatRequestPhrase(cleanInput) && lastSpokenQuestionRef.current) {
+      speechService.stop();
+      const repeatEpoch = coordinatorRef.current.interrupt();
+      setIsBusyProcessing(false);
+      const lastLang = lastSpokenLangRef.current || detectedLanguage || "en-IN";
+      const isEnglish = !lastLang || lastLang === "auto" || lastLang.toLowerCase().startsWith("en");
+      const repeatText = isEnglish
+        ? `Sure, let me repeat that. ${lastSpokenQuestionRef.current}`
+        : lastSpokenQuestionRef.current;
+      speakAloud(
+        repeatText,
+        undefined,
+        repeatEpoch,
+        lastSpokenLangRef.current,
+        lastSpokenCharacterRef.current || characterId,
+        false
+      );
+      return;
+    }
 
     speechService.stop();
     const { epoch, signal } = coordinatorRef.current.beginProcessing();
@@ -698,6 +758,29 @@ function AudioLearningStage() {
                   </div>
 
                   <button
+                    onClick={handleToggleSessionPause}
+                    data-testid="header-pause-toggle"
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-mono font-bold uppercase border rounded-[6px] transition-colors cursor-pointer ${
+                      isSessionPaused
+                        ? "bg-emerald-600 text-white border-emerald-700 hover:bg-emerald-700"
+                        : "text-amber-700 dark:text-amber-300 border-amber-300 dark:border-amber-700/60 bg-amber-50/70 dark:bg-amber-950/30 hover:bg-amber-100 dark:hover:bg-amber-950/50"
+                    }`}
+                    title={isSessionPaused ? "Resume audio session" : "Temporarily pause audio session"}
+                  >
+                    {isSessionPaused ? (
+                      <>
+                        <Play className="w-3.5 h-3.5 fill-current" />
+                        <span>RESUME</span>
+                      </>
+                    ) : (
+                      <>
+                        <Pause className="w-3.5 h-3.5" />
+                        <span>PAUSE</span>
+                      </>
+                    )}
+                  </button>
+
+                  <button
                     onClick={handleEndSession}
                     className="px-3 py-1.5 text-xs font-mono font-bold uppercase text-navy/60 dark:text-[#F0F4F8]/60 hover:text-rose-600 dark:hover:text-rose-400 border border-fog dark:border-[#1E3652] hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-[6px] transition-colors cursor-pointer"
                   >
@@ -720,7 +803,36 @@ function AudioLearningStage() {
             )}
 
             {sessionPhase === "conversation" && (
-              <div className="w-full grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
+              <div className="w-full flex flex-col gap-4">
+                {isSessionPaused && (
+                  <div className="w-full px-4 py-2.5 rounded-[10px] border border-amber-400/50 bg-amber-50 dark:bg-amber-950/40 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2 text-xs font-mono font-bold text-amber-800 dark:text-amber-200 uppercase tracking-wide">
+                      <Pause className="w-3.5 h-3.5" />
+                      <span>
+                        Session Temporarily Paused · Microphone is off and your progress is saved
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleToggleSessionPause}
+                      className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-[6px] font-mono text-[11px] font-bold uppercase cursor-pointer"
+                    >
+                      <Play className="w-3 h-3 fill-current" />
+                      Resume Session
+                    </button>
+                  </div>
+                )}
+                {isTeacherActive && (
+                  <div className="w-full px-4 py-2 rounded-[10px] border border-gap-orange/35 bg-gap-orange/10 dark:bg-gap-orange/15 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2 text-xs font-mono font-bold text-gap-orange uppercase tracking-wide">
+                      <span className="w-2 h-2 rounded-full bg-gap-orange animate-ping" />
+                      <span>
+                        Role Handoff · Ms. Clara stepped in to guide this concept before returning to Leo
+                      </span>
+                    </div>
+                  </div>
+                )}
+                <div className="w-full grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
                 {/* Left Column: Animated Character Stage & Spoken Captions */}
                 <div className="lg:col-span-6 flex flex-col items-center justify-center w-full">
                   <CharacterStage
@@ -731,7 +843,19 @@ function AudioLearningStage() {
                     isPlayingSpeech={isPlayingSpeech}
                     captionText={isPlayingSpeech ? currentSpeechText : ""}
                     spokenCharIndex={spokenCharIndex}
-                    onReplaySpeech={() => speakAloud(currentSpeechText)}
+                    onReplaySpeech={() => {
+                      const replayTarget = lastSpokenQuestionRef.current || currentSpeechText;
+                      if (replayTarget) {
+                        speakAloud(
+                          replayTarget,
+                          undefined,
+                          undefined,
+                          lastSpokenLangRef.current,
+                          lastSpokenCharacterRef.current || characterId,
+                          false
+                        );
+                      }
+                    }}
                     onStopSpeech={() => handleInterruptSpeech()}
                   />
                 </div>
@@ -752,6 +876,9 @@ function AudioLearningStage() {
                     isGeneratingSpeech={isGeneratingSpeech}
                     isPlayingSpeech={isPlayingSpeech}
                     isProfessorMode={mode === "PROFESSOR"}
+                    activeCharacter={character.toUpperCase() as "STUDENT" | "TEACHER" | "PROFESSOR"}
+                    isSessionPaused={isSessionPaused}
+                    onTogglePause={handleToggleSessionPause}
                     language={language}
                     detectedLanguage={detectedLanguage}
                     onRecordingStateChange={(rec) => {
@@ -777,6 +904,7 @@ function AudioLearningStage() {
                     }}
                   />
                 </div>
+              </div>
               </div>
             )}
 

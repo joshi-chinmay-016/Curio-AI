@@ -614,10 +614,17 @@ def response_node(state: Dict[str, Any]) -> Dict[str, Any]:
         is_limit_fallback = "Maximum Teacher attempts" in (decision.reason or "")
 
         if restored_q:
-            if is_limit_fallback:
-                content = f"Let's pause on that specific detail for now and return to our original question at a simpler level:\n\n{restored_q.content}"
+            from backend.app.ai.languages import is_voice_context
+            if is_voice_context(context):
+                if is_limit_fallback:
+                    content = f"Let's pause there for now and step back to our earlier question:\n\n{restored_q.content}"
+                else:
+                    content = f"Nice work, you nailed that part! Let's hand it back to Leo where we left off:\n\n{restored_q.content}"
             else:
-                content = f"Spot on! You understood this part perfectly. We're toggling back to Student Mode so you can continue teaching me. Great job! Now let's return to our original question:\n\n{restored_q.content}"
+                if is_limit_fallback:
+                    content = f"Let's pause on that specific detail for now and return to our original question at a simpler level:\n\n{restored_q.content}"
+                else:
+                    content = f"Spot on! You understood this part perfectly. We're toggling back to Student Mode so you can continue teaching me. Great job! Now let's return to our original question:\n\n{restored_q.content}"
         else:
             if spec:
                 generator = QuestionGenerator(provider)

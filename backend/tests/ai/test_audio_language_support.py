@@ -261,3 +261,59 @@ def test_non_english_question_validation_and_irrelevant_guard():
         ),
     })
     assert "That doesn't address the question yet" not in resp_out["response"].content
+
+
+def test_voice_persona_style_scoped_strictly_to_voice_mode():
+    """Live voice pacing directives must apply to modality='VOICE' turns and stay absent in TEXT mode."""
+    decision = LearningDecision(
+        next_mode=Mode.STUDENT,
+        strategy=Strategy.PROBE_HOW,
+        difficulty=1,
+        confidence=0.6,
+        reason="Probe midpoint elimination",
+        active_concept="Binary Search",
+    )
+    spec = QuestionSpecification(
+        target_concept="Binary Search",
+        learning_objective=LearningObjective(
+            objective_type=ObjectiveType.EXPLAIN_IN_OWN_WORDS,
+            target_concept="Binary Search",
+            reason="Explain midpoint elimination",
+        ),
+        difficulty=1,
+        reason="Probe midpoint elimination",
+        evidence_expected="Clear explanation of halving sorted search space",
+        generation_constraints=["One question mark only"],
+    )
+
+    voice_ctx = AIContext(
+        session_id="sess-voice-style",
+        topic="Binary Search",
+        current_mode=Mode.STUDENT,
+        difficulty=1,
+        active_concept="Binary Search",
+        history=[{"sender": "USER", "content": "We check the middle element.", "input_type": "VOICE"}],
+    )
+    text_ctx = AIContext(
+        session_id="sess-text-style",
+        topic="Binary Search",
+        current_mode=Mode.STUDENT,
+        difficulty=1,
+        active_concept="Binary Search",
+        history=[{"sender": "USER", "content": "We check the middle element.", "input_type": "TEXT"}],
+    )
+
+    voice_student = build_student_question_prompt(voice_ctx, decision)
+    text_student = build_student_question_prompt(text_ctx, decision)
+    assert "LIVE VOICE DELIVERY STYLE" in voice_student
+    assert "LIVE VOICE DELIVERY STYLE" not in text_student
+
+    voice_candidate = build_candidate_generation_prompt(spec, context=voice_ctx)
+    text_candidate = build_candidate_generation_prompt(spec, context=text_ctx)
+    assert "LIVE VOICE DELIVERY STYLE" in voice_candidate
+    assert "LIVE VOICE DELIVERY STYLE" not in text_candidate
+
+    voice_teacher = build_teacher_prompt(voice_ctx, gap="midpoint boundary check")
+    text_teacher = build_teacher_prompt(text_ctx, gap="midpoint boundary check")
+    assert "LIVE VOICE DELIVERY STYLE" in voice_teacher
+    assert "LIVE VOICE DELIVERY STYLE" not in text_teacher

@@ -5,6 +5,7 @@ import {
   DuplicateTurnGuard,
   SILENCE_PRESETS,
   hasIncompleteTrailingClause,
+  isRepeatRequestPhrase,
   shouldUseInstantTranscript,
 } from "../services/voiceTurnEngine";
 
@@ -142,5 +143,29 @@ describe("DuplicateTurnGuard", () => {
     assert.strictEqual(guard.canSubmit("Stack frames unwind at the base case.", 1500), true);
     // Same text after dedup window expires is allowed
     assert.strictEqual(guard.canSubmit(text, 5000), true);
+  });
+});
+
+describe("isRepeatRequestPhrase", () => {
+  it("detects natural repeat-question phrases across English and regional inputs", () => {
+    assert.strictEqual(isRepeatRequestPhrase("Can you repeat again?"), true);
+    assert.strictEqual(isRepeatRequestPhrase("could you please repeat that question"), true);
+    assert.strictEqual(isRepeatRequestPhrase("Say that again please."), true);
+    assert.strictEqual(isRepeatRequestPhrase("Pardon?"), true);
+    assert.strictEqual(isRepeatRequestPhrase("Sorry Leo, I didn't catch that"), true);
+    assert.strictEqual(isRepeatRequestPhrase("फिर से बताइए"), true);
+  });
+
+  it("never misclassifies genuine technical explanations mentioning 'repeat'", () => {
+    assert.strictEqual(
+      isRepeatRequestPhrase(
+        "In binary search we repeat that halving step until the target element is found or bounds cross."
+      ),
+      false
+    );
+    assert.strictEqual(
+      isRepeatRequestPhrase("Binary search cuts the sorted search space in half each iteration."),
+      false
+    );
   });
 });

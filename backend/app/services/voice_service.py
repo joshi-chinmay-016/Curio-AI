@@ -13,6 +13,7 @@ Provides:
 - Zero logging of sensitive audio bytes, API keys, or raw transcripts
 """
 
+import asyncio
 import logging
 import os
 import re
@@ -193,6 +194,14 @@ class VoiceService:
             segments, info = model.transcribe(file_path, **transcribe_kwargs)
             text_parts = [segment.text for segment in segments]
             transcript = "".join(text_parts).strip()
+            # Short or quiet utterances (e.g. "can you repeat that") can be stripped by Silero vad_filter;
+            # retry once without vad_filter before returning an empty string.
+            if not transcript:
+                fallback_kwargs = {**transcribe_kwargs, "vad_filter": False}
+                segments_retry, info_retry = model.transcribe(file_path, **fallback_kwargs)
+                transcript = "".join(seg.text for seg in segments_retry).strip()
+                if transcript:
+                    info = info_retry
             detected_language = getattr(info, "language", None) or whisper_lang or "en"
             return transcript, detected_language
         except HTTPException:
@@ -308,7 +317,7 @@ class VoiceService:
                     return await self._transcribe_with_elevenlabs(
                         temp_path, original_filename, content_type, norm_lang
                     )
-                return self._transcribe_with_whisper(temp_path, norm_lang)
+                return await asyncio.to_thread(self._transcribe_with_whisper, temp_path, norm_lang)
 
             try:
                 transcript, detected_language = await _run_provider(self._stt_provider)

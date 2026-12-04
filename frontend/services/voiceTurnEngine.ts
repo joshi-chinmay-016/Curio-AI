@@ -338,3 +338,39 @@ export function shouldUseInstantTranscript(
   }
   return hasFinalChunk && words.length >= 3;
 }
+
+const REPEAT_PREFIX =
+  "(?:(?:hi|hey|hello|sorry|excuse me|please|uh|um|leo|clara|ms clara|professor|sir|ma'?am)[\\s,]*)*";
+
+const REPEAT_PHRASE_PATTERNS: RegExp[] = [
+  new RegExp(
+    `^${REPEAT_PREFIX}(?:can|could|would|will)\\s+you\\s+(?:please\\s+)?(?:repeat|say)\\s*(?:that last question|the last question|that question|the question|that|it|one more time|again)?(?:\\s+again|\\s+please|\\s+one more time)*$`,
+    "i"
+  ),
+  new RegExp(
+    `^${REPEAT_PREFIX}repeat(?:\\s+(?:that question|the question|the last question|that|it|again|one more time|please))+$`,
+    "i"
+  ),
+  new RegExp(
+    `^${REPEAT_PREFIX}(?:say\\s+(?:that|it)\\s+again|come again|one more time|pardon(?:\\s+me)?|what did you (?:say|ask)|i\\s+(?:didn'?t|did not)\\s+(?:catch|hear|get|understand)(?:\\s+(?:that|you|the question))?|(?:didn'?t|did not)\\s+(?:catch|hear|get|understand)(?:\\s+(?:that|you|the question))?|could you rephrase|say again)(?:\\s+please)?$`,
+    "i"
+  ),
+  /(?:फिर\s*से|दोबारा|एक\s*बार\s*फिर|phir\s*se|dobara\s*(?:bol|bata|puch)|ek\s*baar\s*phir)/i,
+  /(?:ಮತ್ತೊಮ್ಮೆ|ಇನ್ನೊಮ್ಮೆ|மீண்டும்|மறுபடியும்|మళ్ళీ)/,
+];
+
+/**
+ * Detect explicit user requests asking Curio to repeat its previous question or explanation.
+ * Strictly capped to short utterances (<= 14 words) so genuine conceptual answers mentioning
+ * "repeat" inside a longer explanation are never intercepted.
+ */
+export function isRepeatRequestPhrase(transcript: string): boolean {
+  const cleaned = (transcript || "")
+    .trim()
+    .replace(/[.!?।,]+$/g, "")
+    .replace(/\s+/g, " ");
+  if (!cleaned) return false;
+  const wordCount = cleaned.split(/\s+/).filter(Boolean).length;
+  if (wordCount > 14) return false;
+  return REPEAT_PHRASE_PATTERNS.some((pattern) => pattern.test(cleaned));
+}

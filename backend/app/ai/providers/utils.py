@@ -40,11 +40,13 @@ def clean_json_text(raw: str, strip_thinking: bool = True) -> str:
 
 
 def _compact_schema(obj):
-    """Strip Pydantic 'title' boilerplate while preserving property names and validation constraints."""
+    """Strip Pydantic 'title' and verbose prose 'description' boilerplate while keeping validation rules."""
     if isinstance(obj, dict):
         compacted = {}
         for k, v in obj.items():
             if k == "title" and not isinstance(v, dict):
+                continue
+            if k == "description" and isinstance(v, str) and len(v) > 45:
                 continue
             if k == "properties" and isinstance(v, dict):
                 compacted[k] = {pk: _compact_schema(pv) for pk, pv in v.items()}

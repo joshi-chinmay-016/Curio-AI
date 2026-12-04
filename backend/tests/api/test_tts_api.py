@@ -169,3 +169,71 @@ def test_tts_missing_api_key_returns_503(mock_user):
             assert "not configured" in resp.json()["detail"].lower()
     finally:
         app.dependency_overrides.clear()
+
+
+def test_tts_role_voice_separation_and_persona_settings(monkeypatch):
+    """TEACHER Ms. Clara must keep a distinct voice from STUDENT Leo even when only ELEVENLABS_VOICE_ID is set."""
+    import asyncio
+    from backend.app.services import tts_service as tts_mod
+
+    monkeypatch.setattr("dotenv.dotenv_values", lambda *_args, **_kwargs: {
+        "ELEVENLABS_API_KEY": "sk_mock_key",
+        "ELEVENLABS_VOICE_ID": "custom_student_voice_id",
+    })
+    monkeypatch.delenv("ELEVENLABS_TEACHER_VOICE_ID", raising=False)
+    monkeypatch.delenv("ELEVENLABS_PROFESSOR_VOICE_ID", raising=False)
+
+    svc = ElevenLabsTTSService()
+    svc._teacher_voice_id = ""
+    svc._professor_voice_id = ""
+    svc._refresh_env_overrides()
+
+    student_voice = svc.resolve_voice_id("STUDENT")
+    teacher_voice = svc.resolve_voice_id("TEACHER")
+    professor_voice = svc.resolve_voice_id("PROFESSOR")
+
+    assert student_voice == "custom_student_voice_id"
+    assert professor_voice == "custom_student_voice_id"
+    assert teacher_voice == tts_mod.DEFAULT_PERSONA_VOICES["TEACHER"]
+    assert teacher_voice != student_voice
+
+    captured_calls = []
+
+    class _FakeResp:
+        status_code = 200
+        async def aiter_bytes(self, chunk_size=4096):
+            yield b"ID3MOCK"
+        async def aclose(self):
+            return None
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+        def build_request(self, method, url, json=None, params=None, headers=None):
+            captured_calls.append({"url": url, "json": json})
+            return object()
+        async def send(self, req, stream=True):
+            return _FakeResp()
+        async def aclose(self):
+            return None
+
+    monkeypatch.setattr(tts_mod.httpx, "AsyncClient", _FakeClient)
+
+    async def _run():
+        for role in ("STUDENT", "TEACHER", "PROFESSOR"):
+            stream_iter, _headers = await svc.prepare_stream("Hello there!", character=role, language="en-IN")
+            chunks = [c async for c in stream_iter]
+            assert chunks == [b"ID3MOCK"]
+
+    asyncio.run(_run())
+    assert len(captured_calls) == 3
+    student_call, teacher_call, prof_call = captured_calls
+
+    assert "/custom_student_voice_id/" in student_call["url"]
+    assert f"/{tts_mod.DEFAULT_PERSONA_VOICES['TEACHER']}/" in teacher_call["url"]
+    assert "/custom_student_voice_id/" in prof_call["url"]
+
+    assert student_call["json"]["voice_settings"]["stability"] <= 0.42
+    assert student_call["json"]["voice_settings"]["style"] >= 0.28
+    assert teacher_call["json"]["voice_settings"]["similarity_boost"] >= 0.80
+    assert prof_call["json"]["voice_settings"]["stability"] >= 0.55

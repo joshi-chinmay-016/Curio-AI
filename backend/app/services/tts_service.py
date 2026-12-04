@@ -171,13 +171,19 @@ class ElevenLabsTTSService:
             persona = "STUDENT"
 
         candidates = []
-        if persona == "TEACHER" and self._teacher_voice_id:
-            candidates.append(self._teacher_voice_id.strip())
-        elif persona == "PROFESSOR" and self._professor_voice_id:
-            candidates.append(self._professor_voice_id.strip())
-
-        if self._default_voice_id and self._default_voice_id.strip():
-            candidates.append(self._default_voice_id.strip())
+        if persona == "TEACHER":
+            if self._teacher_voice_id:
+                candidates.append(self._teacher_voice_id.strip())
+            if self._explicit_voice_id and self._default_voice_id and self._default_voice_id.strip():
+                candidates.append(self._default_voice_id.strip())
+        elif persona == "PROFESSOR":
+            if self._professor_voice_id:
+                candidates.append(self._professor_voice_id.strip())
+            if self._default_voice_id and self._default_voice_id.strip():
+                candidates.append(self._default_voice_id.strip())
+        else:
+            if self._default_voice_id and self._default_voice_id.strip():
+                candidates.append(self._default_voice_id.strip())
 
         fallback_vid = DEFAULT_PERSONA_VOICES[persona]
         candidates.append(fallback_vid)
@@ -238,11 +244,25 @@ class ElevenLabsTTSService:
 
         voice_id = self.resolve_voice_id(persona)
         fallback_voice_id = DEFAULT_PERSONA_VOICES[persona]
-        voice_settings: Dict[str, float] = {
-            "stability": settings.ELEVENLABS_VOICE_STABILITY,
-            "similarity_boost": settings.ELEVENLABS_VOICE_SIMILARITY_BOOST,
-            "style": settings.ELEVENLABS_VOICE_STYLE,
-        }
+        # Persona-tuned expressive ElevenLabs prosody for conversational realism
+        if persona == "TEACHER":
+            voice_settings: Dict[str, float] = {
+                "stability": max(0.45, settings.ELEVENLABS_VOICE_STABILITY),
+                "similarity_boost": max(0.80, settings.ELEVENLABS_VOICE_SIMILARITY_BOOST),
+                "style": 0.25,
+            }
+        elif persona == "PROFESSOR":
+            voice_settings = {
+                "stability": 0.58,
+                "similarity_boost": 0.82,
+                "style": 0.18,
+            }
+        else:
+            voice_settings = {
+                "stability": min(0.42, settings.ELEVENLABS_VOICE_STABILITY),
+                "similarity_boost": settings.ELEVENLABS_VOICE_SIMILARITY_BOOST,
+                "style": max(0.28, settings.ELEVENLABS_VOICE_STYLE),
+            }
         if speed is not None:
             voice_settings["speed"] = float(speed)
         elif settings.ELEVENLABS_VOICE_SPEED != 1.0:
