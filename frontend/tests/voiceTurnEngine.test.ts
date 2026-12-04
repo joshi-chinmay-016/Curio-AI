@@ -5,6 +5,8 @@ import {
   DuplicateTurnGuard,
   SILENCE_PRESETS,
   hasIncompleteTrailingClause,
+  isRepeatRequestPhrase,
+  shouldUseInstantTranscript,
 } from "../services/voiceTurnEngine";
 
 describe("AdaptiveVoiceActivityEngine & Turn Endpointer", () => {
@@ -91,6 +93,37 @@ describe("AdaptiveVoiceActivityEngine & Turn Endpointer", () => {
     const stillThinking = vad.processFrame(3, 2400, "First we compute mid.");
     assert.strictEqual(stillThinking.shouldFinalizeTurn, false);
   });
+
+  it("auto-submits after a long silence gap even when SpeechRecognition drives speech detection", () => {
+    const vad = new AdaptiveVoiceActivityEngine(SILENCE_PRESETS.balanced);
+    // Simulate low-energy mic frames (avg=2) where browser SpeechRecognition detects spoken words
+    vad.processFrame(2, 100);
+    vad.notifySpeechActivity(200);
+    assert.strictEqual(vad.getHasSpoken(), true);
+
+    // Silence begins at 300ms
+    const earlySilence = vad.processFrame(2, 300, "Binary search splits choices in half");
+    assert.strictEqual(earlySilence.shouldFinalizeTurn, false);
+
+    // Single brief 70ms click spike mid-silence must NOT wipe the silence timer
+    vad.processFrame(25, 1800, "Binary search splits choices in half");
+    const postSilence = vad.processFrame(2, 3200, "Binary search splits choices in half");
+    assert.strictEqual(postSilence.shouldFinalizeTurn, true);
+  });
+
+  it("uses instant browser transcript fast path cleanly for explicit single-language mode and defers to Whisper in auto mode", () => {
+    assert.strictEqual(
+      shouldUseInstantTranscript("cutting the remaining choices in half instead", false, "auto"),
+      false
+    );
+    assert.strictEqual(
+      shouldUseInstantTranscript("cutting the remaining choices in half instead", false, "en-IN"),
+      true
+    );
+    assert.strictEqual(shouldUseInstantTranscript("yes", true, "en-IN"), false);
+    assert.strictEqual(shouldUseInstantTranscript("हाँ यह सही है", true, "hi"), true);
+    assert.strictEqual(shouldUseInstantTranscript("हाँ यह सही है", false, "hi"), false);
+  });
 });
 
 describe("DuplicateTurnGuard", () => {
@@ -110,5 +143,29 @@ describe("DuplicateTurnGuard", () => {
     assert.strictEqual(guard.canSubmit("Stack frames unwind at the base case.", 1500), true);
     // Same text after dedup window expires is allowed
     assert.strictEqual(guard.canSubmit(text, 5000), true);
+  });
+});
+
+describe("isRepeatRequestPhrase", () => {
+  it("detects natural repeat-question phrases across English and regional inputs", () => {
+    assert.strictEqual(isRepeatRequestPhrase("Can you repeat again?"), true);
+    assert.strictEqual(isRepeatRequestPhrase("could you please repeat that question"), true);
+    assert.strictEqual(isRepeatRequestPhrase("Say that again please."), true);
+    assert.strictEqual(isRepeatRequestPhrase("Pardon?"), true);
+    assert.strictEqual(isRepeatRequestPhrase("Sorry Leo, I didn't catch that"), true);
+    assert.strictEqual(isRepeatRequestPhrase("फिर से बताइए"), true);
+  });
+
+  it("never misclassifies genuine technical explanations mentioning 'repeat'", () => {
+    assert.strictEqual(
+      isRepeatRequestPhrase(
+        "In binary search we repeat that halving step until the target element is found or bounds cross."
+      ),
+      false
+    );
+    assert.strictEqual(
+      isRepeatRequestPhrase("Binary search cuts the sorted search space in half each iteration."),
+      false
+    );
   });
 });

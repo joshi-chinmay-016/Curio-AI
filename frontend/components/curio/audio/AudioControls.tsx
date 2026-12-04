@@ -13,6 +13,8 @@ import {
   Hand,
   Volume2,
   Radio,
+  Pause,
+  Play,
 } from "lucide-react";
 import { AudioPipelineState } from "@/types/audioLearning";
 import {
@@ -25,12 +27,14 @@ import {
   DuplicateTurnGuard,
   SILENCE_PRESETS,
   SilencePresetId,
+  shouldUseInstantTranscript,
 } from "@/services/voiceTurnEngine";
 import { curioToast } from "@/components/curio/CurioToast";
 
 export interface AudioControlsProps {
-  onSendAnswer: (text: string) => Promise<void>;
+  onSendAnswer: (text: string, detectedLanguage?: string) => Promise<void>;
   onSkipQuestion?: () => void;
+  onRequestTeacherHelp?: () => void;
   onInterruptSpeech?: () => void;
   pipelineState?: AudioPipelineState;
   ttsProvider?: "elevenlabs" | "browser" | null;
@@ -39,8 +43,12 @@ export interface AudioControlsProps {
   isGeneratingSpeech?: boolean;
   isPlayingSpeech?: boolean;
   isProfessorMode?: boolean;
+  activeCharacter?: "STUDENT" | "TEACHER" | "PROFESSOR";
+  isSessionPaused?: boolean;
+  onTogglePause?: () => void;
   disabled?: boolean;
   language?: string;
+  detectedLanguage?: string;
   onRecordingStateChange?: (isRecording: boolean) => void;
   onTranscribingStateChange?: (isTranscribing: boolean) => void;
   onLiveTranscriptChange?: (transcript: string) => void;
@@ -88,9 +96,34 @@ const STATE_BADGE_MAP: Record<
   },
 };
 
+const ROLE_CONTEXT_META: Record<
+  "STUDENT" | "TEACHER" | "PROFESSOR",
+  { label: string; dotClass: string; badgeClass: string }
+> = {
+  STUDENT: {
+    label: "Leo · Curious Peer",
+    dotClass: "bg-cobalt",
+    badgeClass:
+      "bg-cobalt/10 dark:bg-cobalt/20 text-cobalt dark:text-sky-300 border-cobalt/30",
+  },
+  TEACHER: {
+    label: "Ms. Clara · Teacher Mentor",
+    dotClass: "bg-gap-orange animate-pulse",
+    badgeClass:
+      "bg-gap-orange/15 text-gap-orange border-gap-orange/35",
+  },
+  PROFESSOR: {
+    label: "Prof. Sterling · AI Interviewer",
+    dotClass: "bg-navy dark:bg-sky-400",
+    badgeClass:
+      "bg-navy/10 dark:bg-slate-800/80 text-navy dark:text-sky-200 border-navy/25 dark:border-slate-700",
+  },
+};
+
 export function AudioControls({
   onSendAnswer,
   onSkipQuestion,
+  onRequestTeacherHelp,
   onInterruptSpeech,
   pipelineState,
   ttsProvider,
@@ -99,8 +132,12 @@ export function AudioControls({
   isGeneratingSpeech = false,
   isPlayingSpeech = false,
   isProfessorMode = false,
+  activeCharacter,
+  isSessionPaused = false,
+  onTogglePause,
   disabled = false,
-  language = "en-IN",
+  language = "auto",
+  detectedLanguage,
   onRecordingStateChange,
   onTranscribingStateChange,
   onLiveTranscriptChange,
@@ -132,9 +169,24 @@ export function AudioControls({
   const bargeInStreamRef = useRef<MediaStream | null>(null);
   const bargeInCtxRef = useRef<AudioContext | null>(null);
   const isStoppingRef = useRef<boolean>(false);
+  const isRecordingRef = useRef<boolean>(false);
+  const isSessionPausedRef = useRef<boolean>(isSessionPaused);
+  const manualSubmitRef = useRef<boolean>(false);
+  const stopSafetyTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const accumulatedSpeechRef = useRef<string>("");
   const prevIsPlayingSpeechRef = useRef<boolean>(false);
   const liveTranscriptRef = useRef<string>("");
+  const hasFinalSpeechChunkRef = useRef<boolean>(false);
+  const lastSpeechActivityLenRef = useRef<number>(0);
   const hasMicPermissionRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    isRecordingRef.current = isRecording;
+  }, [isRecording]);
+
+  useEffect(() => {
+    isSessionPausedRef.current = isSessionPaused;
+  }, [isSessionPaused]);
 
   const vadEngineRef = useRef<AdaptiveVoiceActivityEngine>(
     new AdaptiveVoiceActivityEngine(SILENCE_PRESETS.balanced)
@@ -200,6 +252,10 @@ export function AudioControls({
       clearInterval(timerRef.current);
       timerRef.current = null;
     }
+    if (stopSafetyTimerRef.current) {
+      clearTimeout(stopSafetyTimerRef.current);
+      stopSafetyTimerRef.current = null;
+    }
   }, [stopBargeInMonitor, stopSpeechRecognition]);
 
   useEffect(() => {
@@ -218,28 +274,91 @@ export function AudioControls({
     [onLiveTranscriptChange]
   );
 
-  const stopRecording = useCallback(() => {
-    if (isStoppingRef.current) return;
-    isStoppingRef.current = true;
-
-    if (vadIntervalRef.current) {
-      clearInterval(vadIntervalRef.current);
-      vadIntervalRef.current = null;
-    }
-    stopSpeechRecognition();
-
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state === "recording") {
-      try {
-        mediaRecorderRef.current.stop();
-      } catch (err) {
-        console.warn("Error stopping media recorder:", err);
+  const submitCapturedTranscript = useCallback(
+    async (text: string, sttLang?: string) => {
+      const clean = (text || "").trim();
+      if (!clean) return;
+      if (duplicateGuardRef.current.canSubmit(clean)) {
+        duplicateGuardRef.current.markSubmitting(clean);
+        updateLiveTranscript(clean);
+        try {
+          await onSendAnswer(clean, sttLang);
+        } finally {
+          duplicateGuardRef.current.markFinished();
+        }
       }
-    }
-    setIsRecording(false);
-    onRecordingStateChange?.(false);
-    setSpeechDetected(false);
-    setSilenceCountdown(null);
-  }, [onRecordingStateChange, stopSpeechRecognition]);
+    },
+    [onSendAnswer, updateLiveTranscript]
+  );
+
+  const stopRecording = useCallback(
+    (forceSubmit: boolean = false) => {
+      if (isStoppingRef.current) return;
+      isStoppingRef.current = true;
+      manualSubmitRef.current = forceSubmit;
+
+      if (vadIntervalRef.current) {
+        clearInterval(vadIntervalRef.current);
+        vadIntervalRef.current = null;
+      }
+      stopSpeechRecognition();
+
+      setIsRecording(false);
+      isRecordingRef.current = false;
+      onRecordingStateChange?.(false);
+      setSpeechDetected(false);
+      setSilenceCountdown(null);
+
+      const recorder = mediaRecorderRef.current;
+      if (recorder && recorder.state === "recording") {
+        try {
+          if (stopSafetyTimerRef.current) {
+            clearTimeout(stopSafetyTimerRef.current);
+          }
+          // Safety net: if a browser fails to dispatch MediaRecorder.onstop, release lock cleanly
+          stopSafetyTimerRef.current = setTimeout(() => {
+            if (isStoppingRef.current) {
+              const buffered = liveTranscriptRef.current.trim();
+              cleanupResources();
+              isStoppingRef.current = false;
+              manualSubmitRef.current = false;
+              if (buffered) {
+                const hint = language && language !== "auto" ? language : undefined;
+                void submitCapturedTranscript(buffered, hint);
+              }
+            }
+          }, 900);
+          recorder.stop();
+        } catch (err) {
+          console.warn("Error stopping media recorder:", err);
+          const buffered = liveTranscriptRef.current.trim();
+          cleanupResources();
+          isStoppingRef.current = false;
+          manualSubmitRef.current = false;
+          if (buffered) {
+            const hint = language && language !== "auto" ? language : undefined;
+            void submitCapturedTranscript(buffered, hint);
+          }
+        }
+      } else {
+        const buffered = liveTranscriptRef.current.trim();
+        cleanupResources();
+        isStoppingRef.current = false;
+        manualSubmitRef.current = false;
+        if (buffered) {
+          const hint = language && language !== "auto" ? language : undefined;
+          void submitCapturedTranscript(buffered, hint);
+        }
+      }
+    },
+    [
+      cleanupResources,
+      language,
+      onRecordingStateChange,
+      stopSpeechRecognition,
+      submitCapturedTranscript,
+    ]
+  );
 
   const startLivePartialRecognition = useCallback(
     (langCode: string) => {
@@ -248,46 +367,77 @@ export function AudioControls({
         (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
       if (!SpeechRec) return;
 
-      try {
-        const recognition = new SpeechRec();
-        recognition.continuous = true;
-        recognition.interimResults = true;
-        const localeMap: Record<string, string> = {
-          "en-IN": "en-IN",
-          hi: "hi-IN",
-          kn: "kn-IN",
-          ta: "ta-IN",
-          te: "te-IN",
-        };
-        recognition.lang = localeMap[langCode] || langCode || "en-IN";
+      const launchRecognizer = () => {
+        if (!isRecordingRef.current || isStoppingRef.current || isSessionPausedRef.current) {
+          return;
+        }
+        try {
+          const recognition = new SpeechRec();
+          recognition.continuous = true;
+          recognition.interimResults = true;
+          const localeMap: Record<string, string> = {
+            "en-IN": "en-IN",
+            hi: "hi-IN",
+            kn: "kn-IN",
+            ta: "ta-IN",
+            te: "te-IN",
+          };
+          recognition.lang = localeMap[langCode] || langCode || "en-IN";
 
-        let finalizedChunks = "";
-        recognition.onresult = (event: any) => {
-          let interim = "";
-          for (let i = event.resultIndex; i < event.results.length; i++) {
-            const res = event.results[i];
-            if (res.isFinal) {
-              finalizedChunks += (finalizedChunks ? " " : "") + res[0].transcript.trim();
-            } else {
-              interim += res[0].transcript;
+          let sessionFinals = "";
+          recognition.onresult = (event: any) => {
+            let interim = "";
+            let newFinals = "";
+            for (let i = 0; i < event.results.length; i++) {
+              const res = event.results[i];
+              if (res.isFinal) {
+                newFinals += (newFinals ? " " : "") + res[0].transcript.trim();
+              } else {
+                interim += res[0].transcript;
+              }
             }
-          }
-          const combined = [finalizedChunks, interim.trim()].filter(Boolean).join(" ").trim();
-          if (combined) {
-            updateLiveTranscript(combined);
-          }
-        };
+            sessionFinals = newFinals;
+            if (sessionFinals.trim().length > 0) {
+              hasFinalSpeechChunkRef.current = true;
+            }
+            const combined = [accumulatedSpeechRef.current, sessionFinals, interim.trim()]
+              .filter(Boolean)
+              .join(" ")
+              .trim();
+            if (combined) {
+              updateLiveTranscript(combined);
+              if (combined.length > lastSpeechActivityLenRef.current + 1) {
+                lastSpeechActivityLenRef.current = combined.length;
+                vadEngineRef.current.notifySpeechActivity(Date.now());
+              }
+            }
+          };
 
-        recognition.onerror = () => {};
-        recognition.start();
-        speechRecRef.current = recognition;
-      } catch {}
+          recognition.onerror = () => {};
+          recognition.onend = () => {
+            if (sessionFinals.trim()) {
+              accumulatedSpeechRef.current = [accumulatedSpeechRef.current, sessionFinals]
+                .filter(Boolean)
+                .join(" ")
+                .trim();
+            }
+            // Chrome automatically stops Web Speech API on longer thinking pauses; restart cleanly while still recording
+            if (isRecordingRef.current && !isStoppingRef.current && !isSessionPausedRef.current) {
+              setTimeout(launchRecognizer, 120);
+            }
+          };
+          recognition.start();
+          speechRecRef.current = recognition;
+        } catch {}
+      };
+
+      launchRecognizer();
     },
     [updateLiveTranscript]
   );
 
   const startRecording = useCallback(async () => {
-    if (disabled || isTranscribing) return;
+    if (disabled || isTranscribing || isSessionPausedRef.current) return;
     if (isRecording) return;
 
     // Interruption! Stop any AI speech or generation immediately and start capturing new user input
@@ -299,6 +449,10 @@ export function AudioControls({
     setPermissionError(null);
     setRecognitionError(null);
     onErrorStateChange?.(null);
+    hasFinalSpeechChunkRef.current = false;
+    accumulatedSpeechRef.current = "";
+    manualSubmitRef.current = false;
+    lastSpeechActivityLenRef.current = 0;
     updateLiveTranscript("");
     vadEngineRef.current.reset();
     isStoppingRef.current = false;
@@ -315,13 +469,25 @@ export function AudioControls({
       });
       hasMicPermissionRef.current = true;
       streamRef.current = stream;
+      isRecordingRef.current = true;
+      setIsRecording(true);
+      onRecordingStateChange?.(true);
 
-      startLivePartialRecognition(language);
+      const speechHintLang =
+        language && language !== "auto"
+          ? language
+          : detectedLanguage && detectedLanguage !== "auto"
+          ? detectedLanguage
+          : "en-IN";
+      startLivePartialRecognition(speechHintLang);
 
       try {
         const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
         if (AudioCtx) {
           const audioCtx = new AudioCtx();
+          if (audioCtx.state === "suspended") {
+            audioCtx.resume().catch(() => {});
+          }
           audioContextRef.current = audioCtx;
           const sourceNode = audioCtx.createMediaStreamSource(stream);
           const analyser = audioCtx.createAnalyser();
@@ -330,16 +496,18 @@ export function AudioControls({
 
           const bufferLength = analyser.frequencyBinCount;
           const dataArray = new Uint8Array(bufferLength);
+          // Focus on the vocal frequency band (~bins 1..54) so high-frequency ultrasonic bins don't dilute quiet mics
+          const vocalBinEnd = Math.min(bufferLength, Math.max(12, Math.floor(bufferLength * 0.42)));
 
           vadIntervalRef.current = setInterval(() => {
             if (!analyser || isStoppingRef.current) return;
             analyser.getByteFrequencyData(dataArray);
             let sum = 0;
-            for (let i = 0; i < bufferLength; i++) {
+            for (let i = 1; i < vocalBinEnd; i++) {
               sum += dataArray[i];
             }
-            const avg = sum / bufferLength;
-            setVolumeLevel(Math.min(100, Math.round(avg * 2.8)));
+            const avg = sum / Math.max(1, vocalBinEnd - 1);
+            setVolumeLevel(Math.min(100, Math.round(avg * 2.6)));
 
             const tick = vadEngineRef.current.processFrame(
               avg,
@@ -355,7 +523,7 @@ export function AudioControls({
                 clearInterval(vadIntervalRef.current);
                 vadIntervalRef.current = null;
               }
-              stopRecording();
+              stopRecording(false);
             }
           }, 70);
         }
@@ -375,43 +543,74 @@ export function AudioControls({
       };
 
       mediaRecorder.onstop = async () => {
+        if (stopSafetyTimerRef.current) {
+          clearTimeout(stopSafetyTimerRef.current);
+          stopSafetyTimerRef.current = null;
+        }
+        const wasManualSubmit = manualSubmitRef.current;
+        manualSubmitRef.current = false;
+
         const hadSpoken = vadEngineRef.current.getHasSpoken();
         const fallbackBrowserTranscript = liveTranscriptRef.current.trim();
+        const hasFinalBrowserChunk = hasFinalSpeechChunkRef.current;
         cleanupResources();
 
         const audioBlob = new Blob(audioChunksRef.current, {
           type: mimeType || "audio/webm",
         });
 
-        if (audioBlob.size === 0 || (!hadSpoken && !fallbackBrowserTranscript)) {
+        const hasSubstantiveAudio =
+          fallbackBrowserTranscript.length > 0 ||
+          (hadSpoken && audioBlob.size > 0) ||
+          (wasManualSubmit && audioBlob.size > 400);
+
+        if (!hasSubstantiveAudio) {
           setIsTranscribing(false);
           onTranscribingStateChange?.(false);
           isStoppingRef.current = false;
           return;
         }
 
-        setIsTranscribing(true);
-        onTranscribingStateChange?.(true);
-
         try {
-          let ext = ".webm";
-          if ((mimeType || "").includes("ogg")) ext = ".ogg";
-          else if ((mimeType || "").includes("wav")) ext = ".wav";
-          else if ((mimeType || "").includes("mp4")) ext = ".mp4";
+          let finalizedText = "";
+          let detectedSttLang: string | undefined =
+            language && language !== "auto" ? language : undefined;
 
-          const res = await transcribeAudio(audioBlob, `recording${ext}`, language);
-          const finalizedText = (res.text || fallbackBrowserTranscript || "").trim();
+          if (shouldUseInstantTranscript(fallbackBrowserTranscript, hasFinalBrowserChunk, language)) {
+            finalizedText = fallbackBrowserTranscript;
+          } else if (audioBlob.size > 0) {
+            setIsTranscribing(true);
+            onTranscribingStateChange?.(true);
+
+            let ext = ".webm";
+            if ((mimeType || "").includes("ogg")) ext = ".ogg";
+            else if ((mimeType || "").includes("wav")) ext = ".wav";
+            else if ((mimeType || "").includes("mp4")) ext = ".mp4";
+
+            try {
+              const res = await transcribeAudio(audioBlob, `recording${ext}`, language);
+              finalizedText = (res.text || fallbackBrowserTranscript || "").trim();
+              if (res.language && res.language.trim()) {
+                detectedSttLang = res.language.trim();
+              }
+            } catch (sttErr) {
+              // If server STT timed out or failed transiently, never discard the user's live captured speech
+              if (fallbackBrowserTranscript) {
+                console.warn("Server STT failed; submitting live captured transcript:", sttErr);
+                finalizedText = fallbackBrowserTranscript;
+              } else {
+                throw sttErr;
+              }
+            } finally {
+              setIsTranscribing(false);
+              onTranscribingStateChange?.(false);
+            }
+          } else {
+            finalizedText = fallbackBrowserTranscript;
+          }
 
           if (finalizedText.length > 0) {
-            if (duplicateGuardRef.current.canSubmit(finalizedText)) {
-              duplicateGuardRef.current.markSubmitting(finalizedText);
-              updateLiveTranscript(finalizedText);
-              try {
-                await onSendAnswer(finalizedText);
-              } finally {
-                duplicateGuardRef.current.markFinished();
-              }
-            }
+            await submitCapturedTranscript(finalizedText, detectedSttLang);
           } else {
             const msg = "Could not catch that clearly. Please speak again.";
             setRecognitionError(msg);
@@ -433,21 +632,22 @@ export function AudioControls({
 
       mediaRecorder.start(250);
       mediaRecorderRef.current = mediaRecorder;
-      setIsRecording(true);
-      onRecordingStateChange?.(true);
 
       setRecordingSeconds(0);
       timerRef.current = setInterval(() => {
         setRecordingSeconds((prev) => {
           const next = prev + 1;
           if (next >= 295) {
-            stopRecording();
+            stopRecording(true);
           }
           return next;
         });
       }, 1000);
     } catch (err: any) {
       console.error("Microphone access error:", err);
+      isRecordingRef.current = false;
+      setIsRecording(false);
+      onRecordingStateChange?.(false);
       const errMsg =
         err.name === "NotAllowedError" || err.name === "PermissionDeniedError"
           ? "Microphone access was denied. Please allow microphone permission in your browser settings."
@@ -468,13 +668,14 @@ export function AudioControls({
     isGeneratingSpeech,
     isBusyProcessing,
     language,
+    detectedLanguage,
     cleanupResources,
     stopBargeInMonitor,
     onInterruptSpeech,
     onErrorStateChange,
     onRecordingStateChange,
     onTranscribingStateChange,
-    onSendAnswer,
+    submitCapturedTranscript,
     startLivePartialRecognition,
     stopRecording,
     updateLiveTranscript,
@@ -483,6 +684,7 @@ export function AudioControls({
   // Hands-free Voice Barge-In Detector while AI is speaking (only if mic permission was already granted)
   useEffect(() => {
     if (
+      isSessionPaused ||
       !autoBargeIn ||
       !hasMicPermissionRef.current ||
       !isPlayingSpeech ||
@@ -513,6 +715,9 @@ export function AudioControls({
         const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
         if (!AudioCtx) return;
         const ctx = new AudioCtx();
+        if (ctx.state === "suspended") {
+          ctx.resume().catch(() => {});
+        }
         bargeInCtxRef.current = ctx;
         const src = ctx.createMediaStreamSource(stream);
         const analyser = ctx.createAnalyser();
@@ -559,20 +764,30 @@ export function AudioControls({
     startRecording,
   ]);
 
-  // Hands-free continuous auto-listen when AI speech completes normally (NOT when interrupted manually)
+  // Hands-free continuous auto-listen when AI speech completes normally (NOT when paused or interrupted manually)
   useEffect(() => {
-    if (prevIsPlayingSpeechRef.current && !isPlayingSpeech) {
+    const wasPlaying = prevIsPlayingSpeechRef.current;
+    prevIsPlayingSpeechRef.current = isPlayingSpeech;
+
+    if (wasPlaying && !isPlayingSpeech && !isSessionPaused) {
       if (!isBusyProcessing && !isTranscribing && !isGeneratingSpeech && !isRecording && !disabled) {
         const autoTimer = setTimeout(() => {
-          if (!isBusyProcessing && !isTranscribing && !isPlayingSpeech && !isGeneratingSpeech && !isRecording) {
+          if (
+            !isSessionPausedRef.current &&
+            !isBusyProcessing &&
+            !isTranscribing &&
+            !isPlayingSpeech &&
+            !isGeneratingSpeech &&
+            !isRecording
+          ) {
             startRecording();
           }
-        }, 400);
+        }, 180);
         return () => clearTimeout(autoTimer);
       }
     }
-    prevIsPlayingSpeechRef.current = isPlayingSpeech;
   }, [
+    isSessionPaused,
     isPlayingSpeech,
     isBusyProcessing,
     isTranscribing,
@@ -582,17 +797,31 @@ export function AudioControls({
     startRecording,
   ]);
 
-  const cancelRecording = () => {
+  const cancelRecording = useCallback(() => {
     audioChunksRef.current = [];
     vadEngineRef.current.reset();
+    accumulatedSpeechRef.current = "";
+    manualSubmitRef.current = false;
     updateLiveTranscript("");
     cleanupResources();
+    isRecordingRef.current = false;
     setIsRecording(false);
     onRecordingStateChange?.(false);
     setSpeechDetected(false);
     setSilenceCountdown(null);
     isStoppingRef.current = false;
-  };
+  }, [cleanupResources, onRecordingStateChange, updateLiveTranscript]);
+
+  // Immediately halt active mic capture & barge-in when session is temporarily paused
+  useEffect(() => {
+    if (isSessionPaused) {
+      if (isRecordingRef.current || mediaRecorderRef.current) {
+        cancelRecording();
+      } else {
+        stopBargeInMonitor();
+      }
+    }
+  }, [isSessionPaused, cancelRecording, stopBargeInMonitor]);
 
   const handleMoreThinkingTime = () => {
     vadEngineRef.current.extendThinkingTime(3000);
@@ -628,6 +857,8 @@ export function AudioControls({
       : "IDLE");
 
   const badgeInfo = STATE_BADGE_MAP[derivedState] || STATE_BADGE_MAP.IDLE;
+  const resolvedRole = activeCharacter || (isProfessorMode ? "PROFESSOR" : "STUDENT");
+  const roleMeta = ROLE_CONTEXT_META[resolvedRole];
   const displayedError = permissionError || recognitionError || audioError;
   const isLocked = disabled || isTranscribing;
 
@@ -658,12 +889,22 @@ export function AudioControls({
 
       {/* Explicit State & Telemetry Strip */}
       <div className="w-full flex flex-wrap items-center justify-between gap-2 px-1">
-        <div
-          data-testid="audio-pipeline-state"
-          className={`inline-flex items-center gap-2 px-3 py-1 rounded-full border font-mono text-[11px] font-bold uppercase tracking-wider ${badgeInfo.badgeClass}`}
-        >
-          <span className={`w-2 h-2 rounded-full ${badgeInfo.dotClass}`} />
-          <span>{badgeInfo.label}</span>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <div
+            data-testid="audio-pipeline-state"
+            className={`inline-flex items-center gap-2 px-3 py-1 rounded-full border font-mono text-[11px] font-bold uppercase tracking-wider ${badgeInfo.badgeClass}`}
+          >
+            <span className={`w-2 h-2 rounded-full ${badgeInfo.dotClass}`} />
+            <span>{badgeInfo.label}</span>
+          </div>
+
+          <div
+            data-testid="audio-role-context"
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border font-mono text-[10px] font-bold uppercase tracking-wide transition-colors ${roleMeta.badgeClass}`}
+          >
+            <span className={`w-1.5 h-1.5 rounded-full ${roleMeta.dotClass}`} />
+            <span>{roleMeta.label}</span>
+          </div>
         </div>
 
         <div className="flex items-center gap-2 text-[10px] font-mono text-navy/60 dark:text-[#829AB1]">
@@ -724,9 +965,9 @@ export function AudioControls({
           </button>
         </div>
 
-        {/* Central Voice Action Button (Interruptible at any moment during SPEAKING/GENERATING/PROCESSING!) */}
-        <div className="relative flex items-center gap-4">
-          {isRecording && (
+        {/* Central Voice Action Button + Session Pause/Resume Button */}
+        <div className="relative flex items-center justify-center gap-4">
+          {isRecording && !isSessionPaused && (
             <div
               className={`absolute -inset-3 rounded-full border-2 transition-all pointer-events-none ${
                 speechDetected
@@ -738,10 +979,22 @@ export function AudioControls({
 
           <button
             type="button"
-            onClick={isRecording ? stopRecording : startRecording}
-            disabled={isLocked}
+            onClick={() => {
+              if (isSessionPaused) {
+                onTogglePause?.();
+                return;
+              }
+              if (isRecording) {
+                stopRecording(true);
+              } else {
+                startRecording();
+              }
+            }}
+            disabled={isLocked && !isSessionPaused}
             className={`h-20 w-20 rounded-full flex items-center justify-center transition-all cursor-pointer shadow-[0_4px_0_0_#0F2B4A] dark:shadow-[0_4px_0_0_#040910] active:translate-y-[2px] active:shadow-none ${
-              isRecording
+              isSessionPaused
+                ? "bg-amber-100 dark:bg-amber-950/50 text-amber-800 dark:text-amber-200 border-3 border-amber-500 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+                : isRecording
                 ? speechDetected
                   ? "bg-emerald-600 text-white shadow-[0_0_30px_rgba(16,185,129,0.7)] border-3 border-emerald-700 animate-pulse"
                   : "bg-rose-600 text-white shadow-[0_0_24px_rgba(225,29,72,0.6)] border-3 border-rose-700"
@@ -754,15 +1007,25 @@ export function AudioControls({
                 : "bg-white dark:bg-[#101F33] text-navy dark:text-[#F0F4F8] hover:text-cobalt dark:hover:text-cobalt hover:border-cobalt border-3 border-navy dark:border-[#2F4D73] hover:bg-ice/50 dark:hover:bg-[#162B47]"
             }`}
             title={
-              isRecording
+              isSessionPaused
+                ? "Resume audio session"
+                : isRecording
                 ? "Finish speaking & submit answer now"
                 : isPlayingSpeech || isGeneratingSpeech || isBusyProcessing
                 ? "Interrupt Curio & speak now"
                 : "Tap to speak your answer"
             }
-            aria-label={isRecording ? "Finish speaking and send" : "Start speaking"}
+            aria-label={
+              isSessionPaused
+                ? "Resume session"
+                : isRecording
+                ? "Finish speaking and send"
+                : "Start speaking"
+            }
           >
-            {isTranscribing ? (
+            {isSessionPaused ? (
+              <Play className="w-8 h-8 fill-current ml-0.5" />
+            ) : isTranscribing ? (
               <Loader2 className="w-8 h-8 animate-spin" />
             ) : isRecording ? (
               <Square className="w-8 h-8 fill-current" />
@@ -770,11 +1033,50 @@ export function AudioControls({
               <Mic className="w-9 h-9" />
             )}
           </button>
+
+          {onTogglePause && (
+            <button
+              type="button"
+              onClick={onTogglePause}
+              data-testid="audio-pause-toggle"
+              className={`h-11 px-3.5 rounded-full border-2 font-mono text-[11px] font-bold uppercase inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                isSessionPaused
+                  ? "bg-emerald-600 text-white border-emerald-700 hover:bg-emerald-700"
+                  : "bg-ice dark:bg-[#101F33] text-navy/75 dark:text-[#C5D0DE] border-fog dark:border-[#2F4D73] hover:border-amber-500 hover:text-amber-700 dark:hover:text-amber-300"
+              }`}
+              title={
+                isSessionPaused
+                  ? "Resume microphone & continue session"
+                  : "Temporarily pause listening and AI speech"
+              }
+            >
+              {isSessionPaused ? (
+                <>
+                  <Play className="w-3.5 h-3.5 fill-current" />
+                  <span>Resume</span>
+                </>
+              ) : (
+                <>
+                  <Pause className="w-3.5 h-3.5" />
+                  <span>Pause</span>
+                </>
+              )}
+            </button>
+          )}
         </div>
 
         {/* Dynamic Voice State Label + Prominent Interrupt Button */}
         <div className="text-center w-full">
-          {isRecording ? (
+          {isSessionPaused ? (
+            <div className="flex flex-col items-center gap-1">
+              <span className="font-mono text-xs font-bold uppercase tracking-wider text-amber-700 dark:text-amber-300">
+                Session Paused · Mic Stopped
+              </span>
+              <span className="font-mono text-[11px] text-navy/60 dark:text-[#829AB1]">
+                Tap Resume whenever you&apos;re ready to continue
+              </span>
+            </div>
+          ) : isRecording ? (
             <div className="flex flex-col items-center gap-1.5">
               <div className="flex items-center gap-2">
                 <span
@@ -869,12 +1171,16 @@ export function AudioControls({
         {/* Live Audio Volume Visualizer + Manual Submit Button */}
         {isRecording && (
           <div className="w-full flex items-center justify-between gap-3 px-3 py-2 bg-ice/70 dark:bg-[#101F33] border border-fog dark:border-[#1E3652] rounded-[8px]">
-            <div className="flex items-center gap-1.5">
-              {[0.4, 0.7, 0.5, 0.9, 0.6, 0.4].map((factor, idx) => (
+            <div className="flex items-center gap-1">
+              {[0.35, 0.6, 0.85, 0.5, 0.95, 0.7, 0.9, 0.55, 0.4].map((factor, idx) => (
                 <span
                   key={idx}
-                  className="w-1.5 bg-emerald-500 rounded-full transition-all duration-75"
-                  style={{ height: `${Math.max(6, volumeLevel * factor)}px` }}
+                  className={`w-1 rounded-full transition-all duration-75 ${
+                    speechDetected
+                      ? "bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.5)]"
+                      : "bg-cobalt/60 dark:bg-sky-400/60"
+                  }`}
+                  style={{ height: `${Math.max(5, volumeLevel * factor)}px` }}
                 />
               ))}
               <span className="font-mono text-[11px] uppercase text-navy dark:text-[#F0F4F8] font-bold ml-1.5">
@@ -884,7 +1190,7 @@ export function AudioControls({
 
             <button
               type="button"
-              onClick={stopRecording}
+              onClick={() => stopRecording(true)}
               className="px-3 py-1 bg-navy dark:bg-cobalt hover:bg-cobalt text-white font-mono text-[11px] font-bold uppercase rounded-[4px] transition-colors cursor-pointer"
             >
               Submit Answer →
@@ -919,6 +1225,19 @@ export function AudioControls({
             >
               <FastForward className="w-3 h-3 text-gap-orange" />
               Skip question
+            </button>
+          )}
+
+          {!isProfessorMode && onRequestTeacherHelp && !isRecording && (
+            <button
+              type="button"
+              onClick={onRequestTeacherHelp}
+              disabled={isLocked || isBusyProcessing}
+              className="inline-flex items-center gap-1.5 px-3 py-1 bg-gap-orange/10 hover:bg-gap-orange/20 text-gap-orange text-xs font-mono font-bold rounded-[6px] border border-gap-orange/30 transition-colors disabled:opacity-40 cursor-pointer"
+              title="Switch to Ms. Clara (Teacher) to clarify the current concept"
+            >
+              <Hand className="w-3 h-3" />
+              I&apos;m Stuck · Ask Teacher
             </button>
           )}
         </div>

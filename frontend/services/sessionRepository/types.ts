@@ -111,6 +111,7 @@ export interface LearningDecisionData {
   active_concept: string;
   should_offer_termination: boolean;
   should_restore_interrupted_question: boolean;
+  detected_language?: string | null;
 }
 
 export interface ChatTurnResponse {

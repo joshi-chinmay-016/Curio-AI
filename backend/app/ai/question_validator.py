@@ -148,8 +148,8 @@ def validate_final_student_response(text: str) -> Tuple[bool, List[str]]:
         if has_compound_interrogatives(masked_prefix):
             reasons.append("Introductory prefix contains an interrogative clause.")
 
-    # Question clause checks
-    masked_q = mask_technical_question_marks(question_part)
+    # Question clause checks (normalize fullwidth Unicode question mark)
+    masked_q = mask_technical_question_marks(question_part).replace("？", "?")
     q_count = masked_q.count("?")
     if q_count == 0:
         reasons.append("Question text contains no question mark.")
@@ -202,7 +202,7 @@ def enforce_single_student_question(
     clear learning question, preserving safe declarative prefixes where possible.
     Bounded and deterministic (no infinite generation or retry loop).
     """
-    raw = (content or "").strip()
+    raw = (content or "").strip().replace("？", "?")
     if not raw:
         return _build_safe_fallback_question(spec=spec, fallback_concept=fallback_concept)
 
@@ -211,13 +211,20 @@ def enforce_single_student_question(
         return raw
 
     # 1. Bounded deterministic repair:
-    # If the response is a single interrogative sentence ending in a period, restore terminal question mark.
-    if "\n\n" not in raw and raw.endswith("."):
-        candidate_repair = raw.rstrip(". ") + "?"
+    # If the response is a single sentence ending in '.' or Devanagari '।', restore terminal '?'.
+    if "\n\n" not in raw and (raw.endswith(".") or raw.endswith("।")):
+        candidate_repair = raw.rstrip(".। ") + "?"
         rep_valid, _ = validate_final_student_response(candidate_repair)
         if rep_valid:
             logger.info("Repaired single interrogative response by restoring terminal question mark.")
             return candidate_repair
+
+    # If response is non-English Unicode text missing '?' on its final clause, preserve the language cleanly
+    if re.search(r"[^\x00-\x7F]", raw) and "?" not in raw:
+        candidate_non_ascii = raw.rstrip(".।! ") + "?"
+        rep_valid, _ = validate_final_student_response(candidate_non_ascii)
+        if rep_valid:
+            return candidate_non_ascii
 
     # 2. Extract valid declarative prefix if present
     prefix = None
@@ -278,8 +285,8 @@ class QuestionValidator:
                 score=0.0,
             )
 
-        # 2. Hard ONE-QUESTION Rule (quote-aware and compound-aware)
-        masked_text = mask_technical_question_marks(raw_text)
+        # 2. Hard ONE-QUESTION Rule (quote-aware and compound-aware, fullwidth '?' normalized)
+        masked_text = mask_technical_question_marks(raw_text).replace("？", "?")
         q_count = masked_text.count("?")
         if q_count > 1:
             rejection_reasons.append(f"Violates hard one-question rule: contains {q_count} questions.")

@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from backend.app.ai.languages import (
     SUPPORTED_AUDIO_LANGUAGES,
     normalize_session_language,
+    detect_text_language,
     build_evaluator_language_instruction,
     build_response_language_instruction,
 )
@@ -31,7 +32,7 @@ from backend.app.services.tts_service import ElevenLabsTTSService
 from backend.app.services.voice_service import VoiceService
 
 
-@pytest.mark.parametrize("lang_code", ["en-IN", "hi", "kn", "ta", "te"])
+@pytest.mark.parametrize("lang_code", ["auto", "en-IN", "hi", "kn", "ta", "te", "es", "fr"])
 def test_supported_session_languages_accepted_in_schemas(lang_code):
     s = SessionCreate(topic="CAP Theorem", language=lang_code, code_switching=True)
     assert s.language == lang_code
@@ -46,17 +47,30 @@ def test_supported_session_languages_accepted_in_schemas(lang_code):
     assert m.code_switching is True
 
 
-def test_language_alias_normalization_and_strict_rejection():
+def test_language_alias_normalization_and_auto_detection():
+    assert normalize_session_language("auto") == "auto"
     assert normalize_session_language("en") == "en-IN"
     assert normalize_session_language("en_in") == "en-IN"
     assert normalize_session_language("hindi") == "hi"
     assert normalize_session_language("Kannada") == "kn"
     assert normalize_session_language("ta-IN") == "ta"
     assert normalize_session_language("telugu") == "te"
-    assert normalize_session_language(None) == "en-IN"
+    assert normalize_session_language("fr-FR") == "fr-fr"
+    assert normalize_session_language(None) == "auto"
 
+    # Script detection across regional scripts
+    assert detect_text_language("यह एक अच्छा उदाहरण है") == "hi"
+    assert detect_text_language("ಇದು ಸರಳ ವಿವರಣೆ") == "kn"
+    assert detect_text_language("இது எளிமையான விளக்கம்") == "ta"
+    assert detect_text_language("ఇది సులభమైన వివరణ") == "te"
+    assert detect_text_language("Binary search halves the array") is None
+
+    # Whisper STT leaves language=None for auto-detection when 'auto' is passed
+    assert VoiceService._normalize_iso_lang("auto") is None
+
+    # Invalid malformed string fails strict schema check
     with pytest.raises(ValidationError):
-        SessionCreate(topic="Databases", language="fr-FR")
+        SessionCreate(topic="Databases", language="123!!bad")
 
 
 @pytest.mark.parametrize(
@@ -199,3 +213,107 @@ def test_alembic_single_head_includes_language_migration():
     assert mig.down_revision == "f1a2b3c4d5e6"
     assert callable(mig.upgrade)
     assert callable(mig.downgrade)
+
+
+def test_non_english_question_validation_and_irrelevant_guard():
+    from backend.app.ai.question_validator import enforce_single_student_question
+    from backend.app.ai.nodes.student_nodes import evaluation_node, response_node
+    from backend.app.ai.schemas import LearningDecision, StateUpdates
+
+    # Fullwidth '?' or Devanagari '।' must preserve Hindi/Kannada replies rather than falling back to English
+    hi_q = enforce_single_student_question("क्या आप बता सकते हैं कि बाइनरी सर्च कैसे काम करता है।")
+    assert "बाइनरी सर्च" in hi_q
+    assert hi_q.endswith("?")
+
+    kn_q = enforce_single_student_question("ಬೈನರಿ ಸರ್ಚ್ ಹೇಗೆ ಕೆಲಸ ಮಾಡುತ್ತದೆ？")
+    assert "ಬೈನರಿ ಸರ್ಚ್" in kn_q
+    assert kn_q.endswith("?")
+
+    # Non-English turn must NOT get flagged irrelevant or prefixed with English redirection
+    mock_provider = MockLLMProvider()
+    ctx = AIContext(
+        session_id="sess-hi-node",
+        topic="Binary Search",
+        language="hi",
+        code_switching=True,
+        history=[
+            {"sender": "AI", "content": "बाइनरी सर्च कैसे काम करता है?"},
+            {"sender": "USER", "content": "बाइनरी सर्च में हम बीच का एलिमेंट चुनते हैं और आधा हिस्सा छोड़ देते हैं"},
+        ],
+    )
+    eval_out = evaluation_node({"context": ctx, "provider": mock_provider})
+    assert eval_out["evaluation"] is not None
+
+    resp_out = response_node({
+        "context": ctx,
+        "provider": mock_provider,
+        "evaluation": eval_out["evaluation"],
+        "interpretation": eval_out["interpretation"],
+        "concept_model": eval_out["concept_model"],
+        "learner_model": eval_out["learner_model"],
+        "decision": LearningDecision(
+            next_mode=Mode.STUDENT,
+            strategy=Strategy.PROBE_HOW,
+            difficulty=1,
+            confidence=0.6,
+            reason="Continue exploration",
+            active_concept="Binary Search",
+        ),
+    })
+    assert "That doesn't address the question yet" not in resp_out["response"].content
+
+
+def test_voice_persona_style_scoped_strictly_to_voice_mode():
+    """Live voice pacing directives must apply to modality='VOICE' turns and stay absent in TEXT mode."""
+    decision = LearningDecision(
+        next_mode=Mode.STUDENT,
+        strategy=Strategy.PROBE_HOW,
+        difficulty=1,
+        confidence=0.6,
+        reason="Probe midpoint elimination",
+        active_concept="Binary Search",
+    )
+    spec = QuestionSpecification(
+        target_concept="Binary Search",
+        learning_objective=LearningObjective(
+            objective_type=ObjectiveType.EXPLAIN_IN_OWN_WORDS,
+            target_concept="Binary Search",
+            reason="Explain midpoint elimination",
+        ),
+        difficulty=1,
+        reason="Probe midpoint elimination",
+        evidence_expected="Clear explanation of halving sorted search space",
+        generation_constraints=["One question mark only"],
+    )
+
+    voice_ctx = AIContext(
+        session_id="sess-voice-style",
+        topic="Binary Search",
+        current_mode=Mode.STUDENT,
+        difficulty=1,
+        active_concept="Binary Search",
+        history=[{"sender": "USER", "content": "We check the middle element.", "input_type": "VOICE"}],
+    )
+    text_ctx = AIContext(
+        session_id="sess-text-style",
+        topic="Binary Search",
+        current_mode=Mode.STUDENT,
+        difficulty=1,
+        active_concept="Binary Search",
+        history=[{"sender": "USER", "content": "We check the middle element.", "input_type": "TEXT"}],
+    )
+
+    voice_student = build_student_question_prompt(voice_ctx, decision)
+    text_student = build_student_question_prompt(text_ctx, decision)
+    assert "LIVE VOICE DELIVERY STYLE" in voice_student
+    assert "LIVE VOICE DELIVERY STYLE" not in text_student
+
+    voice_candidate = build_candidate_generation_prompt(spec, context=voice_ctx)
+    text_candidate = build_candidate_generation_prompt(spec, context=text_ctx)
+    assert "LIVE VOICE DELIVERY STYLE" in voice_candidate
+    assert "LIVE VOICE DELIVERY STYLE" not in text_candidate
+
+    voice_teacher = build_teacher_prompt(voice_ctx, gap="midpoint boundary check")
+    text_teacher = build_teacher_prompt(text_ctx, gap="midpoint boundary check")
+    assert "LIVE VOICE DELIVERY STYLE" in voice_teacher
+    assert "LIVE VOICE DELIVERY STYLE" not in text_teacher

@@ -101,6 +101,7 @@ class OllamaLLMProvider(BaseLLMProvider):
                 {"role": "user", "content": user_prompt},
             ],
             "stream": False,
+            "keep_alive": "15m",
             "options": {
                 "temperature": temperature,
                 "num_predict": num_predict,

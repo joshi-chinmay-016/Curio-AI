@@ -605,9 +605,12 @@ class ChatService:
         )
         context = self._build_ai_context(db, session_id, db_session, ai_history=ai_history, db_history=db_history)
 
+        from backend.app.ai.languages import normalize_session_language, detect_text_language
         msg_lang = getattr(message_in, "language", None)
-        if isinstance(msg_lang, str) and msg_lang.strip():
-            from backend.app.ai.languages import normalize_session_language
+        script_lang = detect_text_language(message_in.content)
+        if script_lang:
+            context.session.language = script_lang
+        elif isinstance(msg_lang, str) and msg_lang.strip():
             context.session.language = normalize_session_language(msg_lang)
         msg_cs = getattr(message_in, "code_switching", None)
         if isinstance(msg_cs, bool):
@@ -957,6 +960,7 @@ class ChatService:
                 active_concept=decision.active_concept,
                 should_offer_termination=decision.should_offer_termination,
                 should_restore_interrupted_question=decision.should_restore_interrupted_question,
+                detected_language=detect_text_language(response.content) or context.session.language,
             ),
         )
 

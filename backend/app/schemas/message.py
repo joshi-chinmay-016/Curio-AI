@@ -56,6 +56,7 @@ class LearningDecisionResponse(BaseModel):
     active_concept: str
     should_offer_termination: bool
     should_restore_interrupted_question: bool
+    detected_language: Optional[str] = None
 
 class ChatTurnResponse(BaseModel):
     user_message: MessageResponse

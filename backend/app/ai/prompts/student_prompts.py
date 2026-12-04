@@ -174,7 +174,11 @@ def build_initial_question_prompt(
     code_switching: bool = False,
 ) -> str:
     """Construct the prompt to generate the initial foundational question for a session."""
-    from backend.app.ai.languages import build_response_language_instruction
+    from backend.app.ai.languages import (
+        build_response_language_instruction,
+        build_voice_persona_style,
+        is_voice_context,
+    )
 
     difficulty_label = get_difficulty_label(difficulty)
     lang_section = build_response_language_instruction(language, code_switching)
@@ -203,7 +207,11 @@ def build_student_question_prompt(
     decision, evaluation, and authoritative structured assessment context
     (Milestone B).
     """
-    from backend.app.ai.languages import build_response_language_instruction
+    from backend.app.ai.languages import (
+        build_response_language_instruction,
+        build_voice_persona_style,
+        is_voice_context,
+    )
 
     difficulty_label = get_difficulty_label(decision.difficulty)
     history_str = _format_recent_history(context)
@@ -219,6 +227,7 @@ def build_student_question_prompt(
         getattr(context, "language", "en-IN"),
         bool(getattr(context, "code_switching", False)),
     )
+    voice_section = build_voice_persona_style("STUDENT") if is_voice_context(context) else ""
 
     return f"""{STUDENT_PERSONA_GUIDELINES}
 Topic: '{context.topic}'
@@ -237,5 +246,5 @@ Strategy Goal:
 {strategy_text}
 
 Remember the HARD ONE-QUESTION RULE:
-Output exactly ONE primary question. No lectures. No multiple questions.
+Output exactly ONE primary question. No lectures. No multiple questions.{voice_section}{lang_section}
 """

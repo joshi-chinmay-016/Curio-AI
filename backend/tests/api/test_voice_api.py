@@ -324,3 +324,37 @@ class TestVoiceTranscriptionApi:
             res = client.get("/health")
             assert res.status_code == 200
             assert res.json()["status"] == "healthy"
+
+    def test_transcribe_retries_without_vad_filter_on_empty_short_clip(self, mock_user):
+        """Short/quiet utterances stripped by Silero vad_filter must retry once with vad_filter=False."""
+        calls = []
+
+        class _Seg:
+            def __init__(self, text):
+                self.text = text
+
+        class _Info:
+            language = "en"
+
+        class _RetryWhisper:
+            def transcribe(self, file_path, **kwargs):
+                calls.append(kwargs.get("vad_filter"))
+                if kwargs.get("vad_filter", True):
+                    return iter([]), _Info()
+                return iter([_Seg("Can you repeat that?")]), _Info()
+
+        voice_service = VoiceService(model=_RetryWhisper())
+        app.dependency_overrides[get_current_active_user] = lambda: mock_user
+        app.dependency_overrides[get_voice_service] = lambda: voice_service
+        try:
+            with TestClient(app) as client:
+                wav_bytes = create_dummy_wav()
+                res = client.post(
+                    "/api/v1/voice/transcribe",
+                    files={"file": ("repeat.wav", wav_bytes, "audio/wav")},
+                )
+                assert res.status_code == 200
+                assert res.json()["text"] == "Can you repeat that?"
+                assert calls == [True, False]
+        finally:
+            app.dependency_overrides.clear()

@@ -212,6 +212,24 @@ class GroqLLMProvider(BaseLLMProvider):
             category="application_error",
         )
 
+    def _create_chat_completion(self, **kwargs):
+        """
+        Invoke Groq chat.completions.create, disabling hidden <think> reasoning tokens
+        on Qwen3 models so structured JSON and concise replies stay fast and avoid OTP limits.
+        """
+        model_lower = (self.model or "").lower()
+        use_no_reasoning = "qwen3" in model_lower
+        call_kwargs = dict(kwargs)
+        if use_no_reasoning:
+            call_kwargs["reasoning_effort"] = "none"
+        try:
+            return self.client.chat.completions.create(**call_kwargs)
+        except Exception as e:
+            if use_no_reasoning and "reasoning_effort" in str(e).lower():
+                call_kwargs.pop("reasoning_effort", None)
+                return self.client.chat.completions.create(**call_kwargs)
+            raise
+
     def generate_structured(self, prompt: str, response_model: Type[BaseModel]) -> BaseModel:
         if not prompt or not str(prompt).strip():
             if self.raise_on_error:
@@ -235,7 +253,7 @@ class GroqLLMProvider(BaseLLMProvider):
 
         try:
             try:
-                response = self.client.chat.completions.create(
+                response = self._create_chat_completion(
                     model=self.model,
                     messages=[
                         {"role": "system", "content": system_prompt},
@@ -249,7 +267,7 @@ class GroqLLMProvider(BaseLLMProvider):
             except Exception as e_rf:
                 if "json_validate_failed" in str(e_rf) or "BadRequestError" in type(e_rf).__name__:
                     logger.info("Retrying structured generation without response_format constraint...")
-                    response = self.client.chat.completions.create(
+                    response = self._create_chat_completion(
                         model=self.model,
                         messages=[
                             {"role": "system", "content": system_prompt},
@@ -299,7 +317,7 @@ class GroqLLMProvider(BaseLLMProvider):
         system_prompt = resolve_text_system_prompt(prompt)
 
         try:
-            response = self.client.chat.completions.create(
+            response = self._create_chat_completion(
                 model=self.model,
                 messages=[
                     {"role": "system", "content": system_prompt},
