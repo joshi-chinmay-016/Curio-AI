@@ -502,6 +502,11 @@ export class CurioSpeechService implements SpeechProvider {
         throw new Error(errPayload.detail || `TTS HTTP ${response.status}`);
       }
 
+      const ttsWarning = response.headers?.get?.("X-TTS-Warning");
+      if (ttsWarning) {
+        console.warn("[speechService]", ttsWarning);
+      }
+
       const audioBlob = await response.blob();
       if (myGeneration !== this.playbackGeneration || controller.signal.aborted) {
         return;

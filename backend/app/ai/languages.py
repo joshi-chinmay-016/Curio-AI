@@ -1,13 +1,10 @@
 """
-Session-level language configuration and pedagogical prompt directives for Curio AI.
-Supports:
-- en-IN (English - India)
-- hi (Hindi)
-- kn (Kannada)
-- ta (Tamil)
-- te (Telugu)
-With optional bilingual code-switching awareness and strict grammar-vs-concept separation.
+Adaptive session-level and turn-level language detection & pedagogical prompt directives for Curio AI.
+Supports automatic detection and seamless switching across ANY language the learner speaks or writes
+(including en-IN, hi, kn, ta, te, mr, bn, gu, pa, ml, es, fr, de, etc., plus bilingual code-switching)
+without ever forcing the learner to select a language upfront.
 """
+import re
 from typing import Dict, Optional, TypedDict
 
 
@@ -20,9 +17,17 @@ class LanguageSpec(TypedDict):
     recommended_tts_model: str
 
 
-DEFAULT_SESSION_LANGUAGE = "en-IN"
+DEFAULT_SESSION_LANGUAGE = "auto"
 
 SUPPORTED_AUDIO_LANGUAGES: Dict[str, LanguageSpec] = {
+    "auto": {
+        "code": "auto",
+        "label": "Auto-Detect",
+        "native_label": "Auto",
+        "whisper_code": "",
+        "tts_code": "en",
+        "recommended_tts_model": "eleven_flash_v2_5",
+    },
     "en-IN": {
         "code": "en-IN",
         "label": "English (India)",
@@ -65,7 +70,27 @@ SUPPORTED_AUDIO_LANGUAGES: Dict[str, LanguageSpec] = {
     },
 }
 
+_EXTRA_LANGUAGE_LABELS: Dict[str, str] = {
+    "mr": "Marathi",
+    "bn": "Bengali",
+    "gu": "Gujarati",
+    "pa": "Punjabi",
+    "ml": "Malayalam",
+    "ur": "Urdu",
+    "or": "Odia",
+    "es": "Spanish",
+    "fr": "French",
+    "de": "German",
+    "pt": "Portuguese",
+    "it": "Italian",
+    "ja": "Japanese",
+    "ko": "Korean",
+    "zh": "Chinese",
+    "ar": "Arabic",
+}
+
 _LANGUAGE_ALIASES: Dict[str, str] = {
+    "auto": "auto",
     "en": "en-IN",
     "en-in": "en-IN",
     "en_in": "en-IN",
@@ -86,13 +111,60 @@ _LANGUAGE_ALIASES: Dict[str, str] = {
     "te-in": "te",
     "te_in": "te",
     "telugu": "te",
+    "marathi": "mr",
+    "bengali": "bn",
+    "gujarati": "gu",
+    "punjabi": "pa",
+    "malayalam": "ml",
+    "urdu": "ur",
+    "spanish": "es",
+    "french": "fr",
+    "german": "de",
 }
+
+_VALID_ISO_RE = re.compile(r"^[a-z]{2,3}(?:-[a-zA-Z]{2,4})?$")
+
+# Unicode block detectors -> canonical ISO language code
+_SCRIPT_RANGES = (
+    (0x0900, 0x097F, "hi"),  # Devanagari (Hindi/Marathi)
+    (0x0C80, 0x0CFF, "kn"),  # Kannada
+    (0x0B80, 0x0BFF, "ta"),  # Tamil
+    (0x0C00, 0x0C7F, "te"),  # Telugu
+    (0x0D00, 0x0D7F, "ml"),  # Malayalam
+    (0x0980, 0x09FF, "bn"),  # Bengali
+    (0x0A80, 0x0AFF, "gu"),  # Gujarati
+    (0x0A00, 0x0A7F, "pa"),  # Gurmukhi (Punjabi)
+    (0x0600, 0x06FF, "ar"),  # Arabic / Urdu script
+    (0x3040, 0x30FF, "ja"),  # Hiragana / Katakana
+    (0xAC00, 0xD7AF, "ko"),  # Hangul
+    (0x4E00, 0x9FFF, "zh"),  # CJK
+)
+
+
+def detect_text_language(text: Optional[str]) -> Optional[str]:
+    """
+    Detect non-Latin script language from text characters cleanly.
+    Returns canonical code (e.g. 'hi', 'kn', 'ta', 'te') when script characters are found,
+    or None for Latin/mixed ASCII text so Whisper STT / LLM auto-adaptation decides naturally.
+    """
+    if not text:
+        return None
+    counts: Dict[str, int] = {}
+    for ch in text:
+        cp = ord(ch)
+        for lo, hi, code in _SCRIPT_RANGES:
+            if lo <= cp <= hi:
+                counts[code] = counts.get(code, 0) + 1
+                break
+    if not counts:
+        return None
+    return max(counts, key=counts.get)
 
 
 def normalize_session_language(language: Optional[str], *, strict: bool = False) -> str:
     """
-    Normalize a language code or alias into one of the canonical session languages:
-    'en-IN', 'hi', 'kn', 'ta', 'te'.
+    Normalize a language code or alias into 'auto', 'en-IN', 'hi', 'kn', 'ta', 'te',
+    or any valid ISO-639/BCP-47 language code.
     """
     if language is None or not str(language).strip():
         return DEFAULT_SESSION_LANGUAGE
@@ -101,40 +173,59 @@ def normalize_session_language(language: Optional[str], *, strict: bool = False)
     if raw in SUPPORTED_AUDIO_LANGUAGES:
         return raw
 
-    canonical = _LANGUAGE_ALIASES.get(raw.lower().replace(" ", ""))
+    normalized_key = raw.lower().replace("_", "-").replace(" ", "")
+    canonical = _LANGUAGE_ALIASES.get(normalized_key)
     if canonical:
         return canonical
 
+    if _VALID_ISO_RE.match(normalized_key):
+        # Return two-letter lowercase ISO-639-1 (or preserved region like fr-FR -> fr)
+        base = normalized_key.split("-")[0]
+        return _LANGUAGE_ALIASES.get(base, normalized_key if len(normalized_key) <= 16 else base)
+
     if strict:
-        allowed = ", ".join(SUPPORTED_AUDIO_LANGUAGES.keys())
-        raise ValueError(f"Unsupported session language '{raw}'. Supported languages: {allowed}")
+        raise ValueError(
+            f"Invalid language identifier '{raw}'. Use 'auto' or a valid ISO-639/BCP-47 code (e.g., en-IN, hi, kn, ta, te)."
+        )
     return DEFAULT_SESSION_LANGUAGE
 
 
 def get_language_spec(language: Optional[str]) -> LanguageSpec:
     code = normalize_session_language(language)
-    return SUPPORTED_AUDIO_LANGUAGES[code]
+    if code in SUPPORTED_AUDIO_LANGUAGES:
+        return SUPPORTED_AUDIO_LANGUAGES[code]
+    base = code.split("-")[0].lower()
+    label = _EXTRA_LANGUAGE_LABELS.get(base, code.upper())
+    return {
+        "code": code,
+        "label": label,
+        "native_label": label,
+        "whisper_code": base,
+        "tts_code": base,
+        "recommended_tts_model": "eleven_v3" if base in ("ml", "mr", "bn", "gu", "pa", "ur", "or") else "eleven_flash_v2_5",
+    }
 
 
 def build_evaluator_language_instruction(
-    language: Optional[str], code_switching: bool = False
+    language: Optional[str], code_switching: bool = True
 ) -> str:
     """
     Pedagogical evaluation guidance ensuring grammar mistakes, regional accents,
-    transliteration, or code-switching are NEVER penalized as conceptual misconceptions.
+    transliteration, or mid-conversation language switches are NEVER penalized as conceptual misconceptions.
     """
     spec = get_language_spec(language)
-    cs_note = (
-        "Bilingual code-switching (mixing English technical terms with native phrasing) is ENABLED and expected."
-        if code_switching
-        else "The learner may speak in native phrasing or use English technical terms."
+    lang_desc = (
+        "Auto-Detect (Any language or bilingual mix)"
+        if spec["code"] == "auto"
+        else f"{spec['label']} [{spec['code']}]"
     )
     return (
-        f"LANGUAGE & GRAMMAR FAIRNESS POLICY ({spec['label']} [{spec['code']}]):\n"
-        f"- Evaluate strictly the learner's CONCEPTUAL UNDERSTANDING and logical reasoning.\n"
-        f"- {cs_note}\n"
-        f"- CRITICAL: NEVER treat grammatical errors, awkward phrasing, speech-to-text transcription quirks, "
-        f"or Romanized transliteration as conceptual misconceptions in `misconceptions`."
+        f"LANGUAGE & GRAMMAR FAIRNESS POLICY ({lang_desc}):\n"
+        "- The learner may explain in English, Hindi, Kannada, Tamil, Telugu, any other language, "
+        "Romanized transliteration, or bilingual code-switching.\n"
+        "- Evaluate strictly the learner's CONCEPTUAL UNDERSTANDING and logical reasoning.\n"
+        "- CRITICAL: NEVER treat grammatical errors, awkward phrasing, speech-to-text transcription quirks, "
+        "language switches, or Romanized spelling as conceptual misconceptions in `misconceptions`."
     )
 
 
@@ -142,12 +233,21 @@ def build_response_language_instruction(
     language: Optional[str], code_switching: bool = False
 ) -> str:
     """
-    Builds concise language generation instructions for Student, QuestionGenerator,
-    and Teacher responses. Kept minimal/empty for standard en-IN without code-switching
-    so baseline prompts remain clean and unchanged.
+    Builds adaptive language generation instructions for Student, QuestionGenerator,
+    and Teacher responses. Kept free of evaluator/mode trigger keywords so deterministic tests remain clean.
     """
     spec = get_language_spec(language)
     code = spec["code"]
+
+    if code == "auto":
+        return (
+            "\nADAPTIVE SPOKEN LANGUAGE POLICY:\n"
+            "- Understand the learner's latest explanation in whatever language or bilingual mix they used "
+            "(English, Hindi, Kannada, Tamil, Telugu, Marathi, Bengali, Spanish, French, etc., or Romanized transliteration).\n"
+            "- ALWAYS reply naturally in THAT EXACT SAME language and conversational style used in the learner's latest message.\n"
+            "- If the learner speaks in English, reply in English. If the learner switches to another language, immediately switch and reply naturally in that language.\n"
+            "- Keep phrasing conversational for voice audio playback and end a question with a single ASCII question mark '?'.\n"
+        )
 
     if code == "en-IN":
         if not code_switching:
@@ -155,21 +255,19 @@ def build_response_language_instruction(
         return (
             "\nLANGUAGE PREFERENCE (English (India) with Light Code-Switching):\n"
             "- Speak naturally in clear, friendly Indian English suitable for spoken audio learning.\n"
-            "- Lightly mirror common bilingual conversational phrases if helpful, while keeping core technical concepts crisp in English.\n"
+            "- Lightly mirror the learner's bilingual conversational style if helpful, keeping core technical terms crisp.\n"
         )
 
     if code_switching:
         return (
-            f"\nLANGUAGE PREFERENCE ({spec['label']} [{code}] + English Code-Switching):\n"
-            f"- Respond naturally in conversational {spec['label']} ({spec['native_label']}), "
-            f"blending essential English domain/technical terms naturally just as fluent bilingual Indian speakers talk.\n"
-            f"- Keep phrasing clear, natural, and comfortable for voice text-to-speech playback.\n"
-            f"- Always end a question with a single ASCII question mark '?'.\n"
+            f"\nLANGUAGE PREFERENCE ({spec['label']} [{code}] + Code-Switching):\n"
+            f"- Reply naturally in conversational {spec['label']} ({spec['native_label']}), "
+            f"mirroring the learner's language and blending technical terms naturally.\n"
+            f"- Keep phrasing comfortable for spoken voice audio and end a question with a single ASCII question mark '?'.\n"
         )
 
     return (
         f"\nLANGUAGE PREFERENCE ({spec['label']} [{code}]):\n"
-        f"- Respond naturally in clear, conversational {spec['label']} ({spec['native_label']}) script suitable for spoken audio playback.\n"
-        f"- Keep sentences direct and natural without robotic literal translation.\n"
-        f"- Keep essential standard technical identifiers clear if needed, and always end a question with a single ASCII question mark '?'.\n"
+        f"- Reply naturally in clear, conversational {spec['label']} ({spec['native_label']}) suitable for spoken audio playback.\n"
+        f"- Keep sentences direct without robotic literal translation, and end a question with a single ASCII question mark '?'.\n"
     )

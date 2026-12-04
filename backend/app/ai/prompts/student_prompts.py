@@ -237,5 +237,5 @@ Strategy Goal:
 {strategy_text}
 
 Remember the HARD ONE-QUESTION RULE:
-Output exactly ONE primary question. No lectures. No multiple questions.
+Output exactly ONE primary question. No lectures. No multiple questions.{lang_section}
 """

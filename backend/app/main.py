@@ -9,6 +9,9 @@ if str(_project_root) not in sys.path:
     sys.path.insert(0, str(_project_root))
 
 import logging
+import os
+import threading
+from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from backend.app.core.config import settings
@@ -28,12 +31,37 @@ from backend.app.models.report_version import SessionReportVersion  # noqa: F401
 setup_logging()
 logger = logging.getLogger("curio_main")
 
+
+def _prewarm_local_models() -> None:
+    """Warm heavy local CPU models in background on startup so Turn 1 has no cold-load spike."""
+    try:
+        if getattr(settings, "VOICE_STT_PROVIDER", "whisper").lower() == "whisper":
+            from backend.app.services.voice_service import VoiceService
+            VoiceService()._get_model()
+    except Exception as e:
+        logger.debug("Whisper startup prewarm skipped: %s", e)
+
+    try:
+        from backend.app.ai.answer_intelligence.providers.semantic_embedding_provider import get_embedding_model
+        get_embedding_model()
+    except Exception as e:
+        logger.debug("SentenceTransformer startup prewarm skipped: %s", e)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    if "PYTEST_CURRENT_TEST" not in os.environ:
+        threading.Thread(target=_prewarm_local_models, daemon=True, name="curio-model-warmup").start()
+    yield
+
+
 app = FastAPI(
     title=settings.PROJECT_NAME,
     version="0.1.0",
     docs_url="/docs",
     redoc_url="/redoc",
-    openapi_url=f"{settings.API_V1_STR}/openapi.json"
+    openapi_url=f"{settings.API_V1_STR}/openapi.json",
+    lifespan=lifespan,
 )
 
 # Set up CORS
@@ -50,6 +78,7 @@ if settings.BACKEND_CORS_ORIGINS:
             "X-TTS-Model-Id",
             "X-TTS-Language",
             "X-TTS-Latency-Ms",
+            "X-TTS-Warning",
         ],
     )
 

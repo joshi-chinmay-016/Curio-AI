@@ -55,8 +55,8 @@ export interface VADConfig {
 }
 
 export const DEFAULT_VAD_CONFIG: VADConfig = {
-  baseSpeechThreshold: 11,
-  noiseMargin: 7,
+  baseSpeechThreshold: 8,
+  noiseMargin: 5,
   minSpeechConsecutiveFrames: 2,
   shortPauseGraceMs: SILENCE_PRESETS.balanced.shortPauseGraceMs,
   silenceThresholdMs: SILENCE_PRESETS.balanced.silenceThresholdMs,
@@ -155,6 +155,17 @@ export class AdaptiveVoiceActivityEngine {
     }
   }
 
+  /**
+   * Notify VAD that browser SpeechRecognition delivered new spoken words.
+   * Ensures long silence gaps still auto-submit even on low-gain microphones
+   * or when Web Audio FFT hasn't crossed threshold yet.
+   */
+  public notifySpeechActivity(nowMs?: number): void {
+    this.hasSpoken = true;
+    this.silenceStartTimestamp = null;
+    void nowMs;
+  }
+
   public getHasSpoken(): boolean {
     return this.hasSpoken;
   }
@@ -162,7 +173,7 @@ export class AdaptiveVoiceActivityEngine {
   public getEffectiveThreshold(): number {
     return Math.max(
       this.config.baseSpeechThreshold,
-      Math.min(45, this.noiseFloor + this.config.noiseMargin)
+      Math.min(26, this.noiseFloor + this.config.noiseMargin)
     );
   }
 
@@ -174,15 +185,16 @@ export class AdaptiveVoiceActivityEngine {
     nowMs: number,
     liveTranscript: string = ""
   ): VADTickResult {
-    // 1. Ambient room noise calibration on initial silent frames
+    // 1. Ambient room noise calibration on initial silent frames (ignore loud onset speech spikes)
     if (
       !this.hasSpoken &&
-      this.noiseSamples.length < this.config.calibrationSamplesCount
+      this.noiseSamples.length < this.config.calibrationSamplesCount &&
+      avgLevel < 22
     ) {
       this.noiseSamples.push(avgLevel);
       const sum = this.noiseSamples.reduce((a, b) => a + b, 0);
-      // Cap baseline calibration at 32 so loud burst doesn't deafen detector
-      this.noiseFloor = Math.min(32, sum / this.noiseSamples.length);
+      // Cap baseline calibration at 18 so quiet mics never get deafened
+      this.noiseFloor = Math.min(18, sum / this.noiseSamples.length);
     }
 
     const effectiveThreshold = this.getEffectiveThreshold();
@@ -192,9 +204,9 @@ export class AdaptiveVoiceActivityEngine {
       this.consecutiveSpeechFrames += 1;
       if (this.consecutiveSpeechFrames >= this.config.minSpeechConsecutiveFrames) {
         this.hasSpoken = true;
+        // Require sustained speech (not an isolated 70ms click) to reset silence countdown
+        this.silenceStartTimestamp = null;
       }
-      // Speech resumed -> clear any active silence pause timer
-      this.silenceStartTimestamp = null;
 
       return {
         isSpeechFrame: true,
@@ -210,7 +222,7 @@ export class AdaptiveVoiceActivityEngine {
     // Sub-threshold frame: slowly update ambient noise floor when learner hasn't spoken yet
     this.consecutiveSpeechFrames = 0;
     if (!this.hasSpoken && this.noiseSamples.length >= this.config.calibrationSamplesCount) {
-      this.noiseFloor = this.noiseFloor * 0.92 + Math.min(32, avgLevel) * 0.08;
+      this.noiseFloor = this.noiseFloor * 0.92 + Math.min(18, avgLevel) * 0.08;
     }
 
     if (!this.hasSpoken) {
@@ -301,4 +313,28 @@ export class DuplicateTurnGuard {
     this.lastSubmittedNormalized = "";
     this.lastSubmittedAtMs = 0;
   }
+}
+
+/**
+ * Determine whether browser SpeechRecognition already captured a complete enough
+ * spoken utterance to submit immediately without waiting 2-5s on server Whisper.
+ * Falls back to server STT when unavailable, too short, or empty.
+ */
+export function shouldUseInstantTranscript(
+  liveTranscript: string,
+  hasFinalChunk: boolean,
+  language: string = "auto"
+): boolean {
+  // In auto-detect mode, always run server Whisper STT (~0.5s warm) so mid-conversation
+  // switches between English, Hindi, Kannada, Tamil, Telugu, etc. are detected accurately.
+  if (!language || language === "auto") {
+    return false;
+  }
+  const clean = (liveTranscript || "").trim();
+  if (!clean) return false;
+  const words = clean.split(/\s+/).filter(Boolean);
+  if (language === "en-IN") {
+    return words.length >= 3 || (hasFinalChunk && words.length >= 2);
+  }
+  return hasFinalChunk && words.length >= 3;
 }

@@ -38,7 +38,7 @@ export type CharacterAnimationState =
 
 export type DifficultyOrdering = "EASY_TO_HARD" | "HARD_TO_EASY" | "MIXED";
 
-export type AudioSessionLanguage = "en-IN" | "hi" | "kn" | "ta" | "te";
+export type AudioSessionLanguage = "auto" | "en-IN" | "hi" | "kn" | "ta" | "te" | (string & {});
 
 export interface AudioLanguageOption {
   code: AudioSessionLanguage;

@@ -165,7 +165,10 @@ class VoiceService:
     def _normalize_iso_lang(language: Optional[str]) -> Optional[str]:
         if not language or not language.strip():
             return None
-        return language.strip().lower().split("-")[0]
+        cleaned = language.strip().lower()
+        if cleaned in ("auto", "detect", "any"):
+            return None
+        return cleaned.split("-")[0]
 
     def _transcribe_with_whisper(
         self, file_path: str, whisper_lang: Optional[str]
@@ -178,7 +181,12 @@ class VoiceService:
             )
         try:
             model = self._get_model()
-            transcribe_kwargs: dict[str, Any] = {"beam_size": 1, "vad_filter": True}
+            transcribe_kwargs: dict[str, Any] = {
+                "beam_size": 1,
+                "vad_filter": True,
+                "condition_on_previous_text": False,
+                "without_timestamps": True,
+            }
             if whisper_lang:
                 transcribe_kwargs["language"] = whisper_lang
 

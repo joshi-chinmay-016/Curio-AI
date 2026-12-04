@@ -39,9 +39,27 @@ def clean_json_text(raw: str, strip_thinking: bool = True) -> str:
     return text
 
 
+def _compact_schema(obj):
+    """Strip Pydantic 'title' boilerplate while preserving property names and validation constraints."""
+    if isinstance(obj, dict):
+        compacted = {}
+        for k, v in obj.items():
+            if k == "title" and not isinstance(v, dict):
+                continue
+            if k == "properties" and isinstance(v, dict):
+                compacted[k] = {pk: _compact_schema(pv) for pk, pv in v.items()}
+            else:
+                compacted[k] = _compact_schema(v)
+        return compacted
+    if isinstance(obj, list):
+        return [_compact_schema(item) for item in obj]
+    return obj
+
+
 def build_structured_system_prompt(response_model: Type[BaseModel]) -> str:
-    """Construct strict JSON schema system instructions shared across providers."""
-    schema_json = json.dumps(response_model.model_json_schema(), indent=2)
+    """Construct compact strict JSON schema system instructions shared across providers."""
+    raw_schema = _compact_schema(response_model.model_json_schema())
+    schema_json = json.dumps(raw_schema, separators=(",", ":"))
     return (
         "You are a pedagogical AI system that strictly outputs valid JSON.\n"
         f"You MUST conform to the following JSON schema:\n{schema_json}\n"

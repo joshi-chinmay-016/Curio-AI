@@ -46,6 +46,7 @@ export function useAudioCharacterSync(config: AudioCharacterSyncConfig = {}) {
   const activeSessionIdRef = useRef<string | null>(null);
   const activeTurnIndexRef = useRef<number>(0);
   const isMountedRef = useRef<boolean>(true);
+  const isTeacherActiveRef = useRef<boolean>(false);
   const reactionTimerRef = useRef<NodeJS.Timeout | null>(null);
 
   // Clear pending reaction timers
@@ -155,9 +156,11 @@ export function useAudioCharacterSync(config: AudioCharacterSyncConfig = {}) {
     speechService.stop();
     if (mode === "PROFESSOR") {
       setCharacterState("professor");
+      isTeacherActiveRef.current = false;
       setIsTeacherActive(false);
     } else {
       setCharacterState("student");
+      isTeacherActiveRef.current = false;
       setIsTeacherActive(false);
     }
     setAnimationState("idle");
@@ -195,34 +198,40 @@ export function useAudioCharacterSync(config: AudioCharacterSyncConfig = {}) {
     }
   }, [clearReactionTimer]);
 
-  // Audio Lifecycle: AI Evaluation Received
+  // Audio Lifecycle: AI Evaluation Received — returns resolved target CharacterId synchronously for TTS routing
   const handleEvaluationReceived = useCallback(
     (
       mode: AudioLearningMode,
       nextMode: string,
       shouldRestoreInterrupted: boolean,
       correctness: number = 0.7
-    ) => {
+    ): CharacterId => {
       clearReactionTimer();
+      const normalizedNextMode = (nextMode || "").toUpperCase();
 
-      // Student Mode
+      // Student Mode (includes automatic Student <-> Teacher intervention swaps)
       if (mode === "STUDENT") {
-        // Teacher Intervention
-        if (nextMode === "TEACHER" && !isTeacherActive) {
+        // Teacher Intervention (enter or continue in Teacher Mode)
+        if (normalizedNextMode === "TEACHER") {
+          const enteringTeacher = !isTeacherActiveRef.current;
+          isTeacherActiveRef.current = true;
           setIsTeacherActive(true);
           setCharacterState("teacher");
-          setAnimationState("teacher_transition");
-          config.onInterventionStart?.();
-          return;
+          setAnimationState(enteringTeacher ? "teacher_transition" : "confused");
+          if (enteringTeacher) {
+            config.onInterventionStart?.();
+          }
+          return "TEACHER";
         }
 
-        // Return from Teacher to Student
-        if (shouldRestoreInterrupted && isTeacherActive) {
+        // Return from Teacher to Student (whether interrupted question restored OR Teacher finished normally)
+        if ((shouldRestoreInterrupted || normalizedNextMode === "STUDENT") && isTeacherActiveRef.current) {
+          isTeacherActiveRef.current = false;
           setIsTeacherActive(false);
           setCharacterState("student");
           setAnimationState("impressed");
           config.onInterventionEnd?.();
-          return;
+          return "STUDENT";
         }
 
         // Regular Student feedback reaction
@@ -233,21 +242,23 @@ export function useAudioCharacterSync(config: AudioCharacterSyncConfig = {}) {
         } else {
           setAnimationState("curious");
         }
-      } else {
-        // Professor Mode
-        if (correctness >= 0.8) {
-          setAnimationState("impressed");
-          setClipboardMark("check");
-        } else if (correctness < 0.4) {
-          setAnimationState("skeptical");
-          setClipboardMark("cross");
-        } else {
-          setAnimationState("idle");
-          setClipboardMark("none");
-        }
+        return isTeacherActiveRef.current ? "TEACHER" : "STUDENT";
       }
+
+      // Professor Mode
+      if (correctness >= 0.8) {
+        setAnimationState("impressed");
+        setClipboardMark("check");
+      } else if (correctness < 0.4) {
+        setAnimationState("skeptical");
+        setClipboardMark("cross");
+      } else {
+        setAnimationState("idle");
+        setClipboardMark("none");
+      }
+      return "PROFESSOR";
     },
-    [clearReactionTimer, config, isTeacherActive]
+    [clearReactionTimer, config]
   );
 
   // Audio Lifecycle: Professor Question Skip (3-strike check)

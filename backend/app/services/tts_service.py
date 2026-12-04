@@ -13,6 +13,7 @@ import logging
 import re
 import threading
 import time
+from pathlib import Path
 from typing import AsyncIterator, Dict, Optional, Set, Tuple
 import httpx
 from fastapi import HTTPException, status
@@ -45,8 +46,8 @@ ELEVENLABS_LANGUAGE_MAP: Dict[str, str] = {
     "te-in": "te",
 }
 
-# Models that support Dravidian languages (kn, te) in addition to en, hi, ta
-V3_MULTILINGUAL_LANGUAGES = {"kn", "te"}
+# Models that support Indic & Dravidian languages (kn, te, ml, mr, bn, gu, pa, etc.)
+V3_MULTILINGUAL_LANGUAGES = {"kn", "te", "ml", "mr", "bn", "gu", "pa", "ur", "or", "ne"}
 
 
 class ElevenLabsTTSService:
@@ -61,10 +62,14 @@ class ElevenLabsTTSService:
         default_model_id: Optional[str] = None,
         timeout_seconds: Optional[float] = None,
     ):
+        self._explicit_api_key = api_key is not None
+        self._explicit_voice_id = default_voice_id is not None
         self._api_key = api_key if api_key is not None else settings.ELEVENLABS_API_KEY
         self._default_voice_id = (
             default_voice_id if default_voice_id is not None else settings.ELEVENLABS_VOICE_ID
         )
+        self._teacher_voice_id = getattr(settings, "ELEVENLABS_TEACHER_VOICE_ID", "")
+        self._professor_voice_id = getattr(settings, "ELEVENLABS_PROFESSOR_VOICE_ID", "")
         self._default_model_id = (
             default_model_id if default_model_id is not None else settings.ELEVENLABS_MODEL_ID
         )
@@ -72,6 +77,48 @@ class ElevenLabsTTSService:
         self._unavailable_voice_ids: Set[str] = set()
         self._voice_plan_warning: Optional[str] = None
         self._lock = threading.Lock()
+
+    def _refresh_env_overrides(self) -> None:
+        """
+        Pick up runtime .env edits to ElevenLabs voice/key without requiring full process restart.
+        No-op when explicit test values were injected in constructor.
+        """
+        if self._explicit_api_key and self._explicit_voice_id:
+            return
+        try:
+            from dotenv import dotenv_values
+            env_candidates = [
+                Path(__file__).resolve().parent.parent.parent / ".env",
+                Path(__file__).resolve().parent.parent.parent.parent / ".env",
+            ]
+            merged: Dict[str, str] = {}
+            for p in env_candidates:
+                if p.exists():
+                    for k, v in dotenv_values(p).items():
+                        if isinstance(v, str):
+                            merged[k] = v.strip()
+
+            with self._lock:
+                if not self._explicit_api_key:
+                    new_key = merged.get("ELEVENLABS_API_KEY")
+                    if new_key:
+                        self._api_key = new_key
+                if not self._explicit_voice_id:
+                    new_vid = merged.get("ELEVENLABS_VOICE_ID")
+                    if new_vid is not None and new_vid != self._default_voice_id:
+                        self._default_voice_id = new_vid
+                        self._unavailable_voice_ids.clear()
+                        self._voice_plan_warning = None
+                    new_tv = merged.get("ELEVENLABS_TEACHER_VOICE_ID")
+                    if new_tv is not None and new_tv != self._teacher_voice_id:
+                        self._teacher_voice_id = new_tv
+                        self._unavailable_voice_ids.clear()
+                    new_pv = merged.get("ELEVENLABS_PROFESSOR_VOICE_ID")
+                    if new_pv is not None and new_pv != self._professor_voice_id:
+                        self._professor_voice_id = new_pv
+                        self._unavailable_voice_ids.clear()
+        except Exception:
+            pass
 
     def _sanitize(self, msg: str) -> str:
         if self._api_key and self._api_key in msg:
@@ -81,7 +128,16 @@ class ElevenLabsTTSService:
     @staticmethod
     def normalize_language_code(language: Optional[str]) -> str:
         raw = (language or "en").strip().lower()
-        return ELEVENLABS_LANGUAGE_MAP.get(raw, "en")
+        if not raw or raw in ("auto", "detect", "any"):
+            return "en"
+        if raw in ELEVENLABS_LANGUAGE_MAP:
+            return ELEVENLABS_LANGUAGE_MAP[raw]
+        base = raw.split("-")[0]
+        if base in ELEVENLABS_LANGUAGE_MAP:
+            return ELEVENLABS_LANGUAGE_MAP[base]
+        if len(base) == 2 and base.isalpha():
+            return base
+        return "en"
 
     def resolve_model_id(
         self,
@@ -109,15 +165,16 @@ class ElevenLabsTTSService:
         Prioritizes persona-specific env override or ELEVENLABS_VOICE_ID unless cached as unavailable
         on the current account tier, in which case falls back to built-in persona voice.
         """
+        self._refresh_env_overrides()
         persona = (character or "STUDENT").strip().upper()
         if persona not in DEFAULT_PERSONA_VOICES:
             persona = "STUDENT"
 
         candidates = []
-        if persona == "TEACHER" and settings.ELEVENLABS_TEACHER_VOICE_ID:
-            candidates.append(settings.ELEVENLABS_TEACHER_VOICE_ID.strip())
-        elif persona == "PROFESSOR" and settings.ELEVENLABS_PROFESSOR_VOICE_ID:
-            candidates.append(settings.ELEVENLABS_PROFESSOR_VOICE_ID.strip())
+        if persona == "TEACHER" and self._teacher_voice_id:
+            candidates.append(self._teacher_voice_id.strip())
+        elif persona == "PROFESSOR" and self._professor_voice_id:
+            candidates.append(self._professor_voice_id.strip())
 
         if self._default_voice_id and self._default_voice_id.strip():
             candidates.append(self._default_voice_id.strip())
@@ -137,6 +194,7 @@ class ElevenLabsTTSService:
             self._voice_plan_warning = reason
 
     def get_status(self) -> TTSStatusResponse:
+        self._refresh_env_overrides()
         return TTSStatusResponse(
             configured=bool(self._api_key),
             provider="elevenlabs",
@@ -301,6 +359,8 @@ class ElevenLabsTTSService:
                 "X-TTS-Latency-Ms": str(ttfb_ms),
                 "Cache-Control": "no-store",
             }
+            if used_voice_id != voice_id and self._voice_plan_warning:
+                meta_headers["X-TTS-Warning"] = self._voice_plan_warning[:240]
             logger.info(
                 "ElevenLabs TTS stream started: voice=%s, model=%s, lang=%s, ttfb=%dms, chars=%d",
                 used_voice_id,

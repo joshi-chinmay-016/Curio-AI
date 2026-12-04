@@ -4,9 +4,7 @@ import React, { useState, useEffect } from "react";
 import {
   AudioLearningMode,
   AudioSessionConfig,
-  AudioSessionLanguage,
   DifficultyOrdering,
-  SUPPORTED_AUDIO_LANGUAGES,
 } from "@/types/audioLearning";
 import { KeycapButton } from "@/components/curio/KeycapButton";
 import {
@@ -20,7 +18,6 @@ import {
   Layers,
   ArrowRight,
   Loader2,
-  Globe,
 } from "lucide-react";
 import { listDocuments, uploadDocument, processDocument } from "@/services/documentService";
 import { DocumentItem } from "@/types/document";
@@ -48,8 +45,6 @@ export function AudioSessionSetup({
   const [sourceType, setSourceType] = useState<"GENERAL" | "DOCUMENT">("GENERAL");
   const [selectedDocId, setSelectedDocId] = useState<string | undefined>();
   const [difficultyOrder, setDifficultyOrder] = useState<DifficultyOrdering>("EASY_TO_HARD");
-  const [language, setLanguage] = useState<AudioSessionLanguage>("en-IN");
-  const [codeSwitching, setCodeSwitching] = useState<boolean>(false);
 
   // Document state
   const [documents, setDocuments] = useState<DocumentItem[]>([]);
@@ -115,8 +110,8 @@ export function AudioSessionSetup({
       documentName: sourceType === "DOCUMENT" ? selectedDoc?.filename : undefined,
       difficultyOrder: selectedMode === "PROFESSOR" ? difficultyOrder : undefined,
       maxConsecutiveUnanswered: 3,
-      language,
-      codeSwitching,
+      language: "auto",
+      codeSwitching: true,
     });
   };
 
@@ -396,57 +391,6 @@ export function AudioSessionSetup({
             </div>
           </div>
         )}
-
-        {/* Speech Language & Bilingual Code-Switching */}
-        <div>
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
-            <label className="font-mono text-xs uppercase font-bold text-navy/60 dark:text-[#829AB1] tracking-wider inline-flex items-center gap-1.5">
-              <Globe className="w-3.5 h-3.5 text-cobalt" />
-              {selectedMode === "PROFESSOR" ? "5." : "4."} VOICE & CONVERSATION LANGUAGE
-            </label>
-            <label className="inline-flex items-center gap-2 cursor-pointer select-none px-2.5 py-1 rounded-[6px] bg-white dark:bg-[#0E1A2B] border border-fog dark:border-[#1E3652]">
-              <input
-                type="checkbox"
-                checked={codeSwitching}
-                onChange={(e) => setCodeSwitching(e.target.checked)}
-                className="accent-cobalt w-3.5 h-3.5 rounded cursor-pointer"
-              />
-              <span className="font-mono text-[10px] font-bold uppercase text-navy/80 dark:text-[#C5D0DE]">
-                Allow Bilingual Code-Switching
-              </span>
-            </label>
-          </div>
-
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-            {SUPPORTED_AUDIO_LANGUAGES.map((langOpt) => {
-              const isSelected = language === langOpt.code;
-              return (
-                <button
-                  key={langOpt.code}
-                  type="button"
-                  onClick={() => setLanguage(langOpt.code)}
-                  className={`p-2.5 rounded-[8px] border-2 text-left transition-all cursor-pointer ${
-                    isSelected
-                      ? "bg-white dark:bg-[#0E1A2B] border-navy dark:border-cobalt shadow-[2px_2px_0_0_#0F2B4A] dark:shadow-[2px_2px_0_0_#040910] text-navy dark:text-[#F0F4F8]"
-                      : "bg-white/70 dark:bg-[#101F33] border-fog dark:border-[#1E3652] text-navy/70 dark:text-[#829AB1] hover:border-navy/30"
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="font-heading text-xs font-bold block truncate">
-                      {langOpt.label}
-                    </span>
-                  </div>
-                  <span className="font-mono text-[10px] text-navy/55 dark:text-[#829AB1] block mt-0.5">
-                    {langOpt.nativeLabel} · {langOpt.code}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-          <p className="font-sans text-[11px] text-navy/55 dark:text-[#829AB1] mt-1.5">
-            Guides speech recognition, AI voice synthesis, and conversational phrasing. Evaluation always scores conceptual reasoning fairly regardless of grammar or accent.
-          </p>
-        </div>
 
         {/* Submit Action */}
         <div className="pt-4 flex items-center justify-center">

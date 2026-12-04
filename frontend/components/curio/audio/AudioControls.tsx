@@ -25,12 +25,14 @@ import {
   DuplicateTurnGuard,
   SILENCE_PRESETS,
   SilencePresetId,
+  shouldUseInstantTranscript,
 } from "@/services/voiceTurnEngine";
 import { curioToast } from "@/components/curio/CurioToast";
 
 export interface AudioControlsProps {
-  onSendAnswer: (text: string) => Promise<void>;
+  onSendAnswer: (text: string, detectedLanguage?: string) => Promise<void>;
   onSkipQuestion?: () => void;
+  onRequestTeacherHelp?: () => void;
   onInterruptSpeech?: () => void;
   pipelineState?: AudioPipelineState;
   ttsProvider?: "elevenlabs" | "browser" | null;
@@ -41,6 +43,7 @@ export interface AudioControlsProps {
   isProfessorMode?: boolean;
   disabled?: boolean;
   language?: string;
+  detectedLanguage?: string;
   onRecordingStateChange?: (isRecording: boolean) => void;
   onTranscribingStateChange?: (isTranscribing: boolean) => void;
   onLiveTranscriptChange?: (transcript: string) => void;
@@ -91,6 +94,7 @@ const STATE_BADGE_MAP: Record<
 export function AudioControls({
   onSendAnswer,
   onSkipQuestion,
+  onRequestTeacherHelp,
   onInterruptSpeech,
   pipelineState,
   ttsProvider,
@@ -100,7 +104,8 @@ export function AudioControls({
   isPlayingSpeech = false,
   isProfessorMode = false,
   disabled = false,
-  language = "en-IN",
+  language = "auto",
+  detectedLanguage,
   onRecordingStateChange,
   onTranscribingStateChange,
   onLiveTranscriptChange,
@@ -134,6 +139,8 @@ export function AudioControls({
   const isStoppingRef = useRef<boolean>(false);
   const prevIsPlayingSpeechRef = useRef<boolean>(false);
   const liveTranscriptRef = useRef<string>("");
+  const hasFinalSpeechChunkRef = useRef<boolean>(false);
+  const lastSpeechActivityLenRef = useRef<number>(0);
   const hasMicPermissionRef = useRef<boolean>(false);
 
   const vadEngineRef = useRef<AdaptiveVoiceActivityEngine>(
@@ -272,9 +279,16 @@ export function AudioControls({
               interim += res[0].transcript;
             }
           }
+          if (finalizedChunks.trim().length > 0) {
+            hasFinalSpeechChunkRef.current = true;
+          }
           const combined = [finalizedChunks, interim.trim()].filter(Boolean).join(" ").trim();
           if (combined) {
             updateLiveTranscript(combined);
+            if (combined.length > lastSpeechActivityLenRef.current + 1) {
+              lastSpeechActivityLenRef.current = combined.length;
+              vadEngineRef.current.notifySpeechActivity(Date.now());
+            }
           }
         };
 
@@ -299,6 +313,8 @@ export function AudioControls({
     setPermissionError(null);
     setRecognitionError(null);
     onErrorStateChange?.(null);
+    hasFinalSpeechChunkRef.current = false;
+    lastSpeechActivityLenRef.current = 0;
     updateLiveTranscript("");
     vadEngineRef.current.reset();
     isStoppingRef.current = false;
@@ -316,12 +332,21 @@ export function AudioControls({
       hasMicPermissionRef.current = true;
       streamRef.current = stream;
 
-      startLivePartialRecognition(language);
+      const speechHintLang =
+        language && language !== "auto"
+          ? language
+          : detectedLanguage && detectedLanguage !== "auto"
+          ? detectedLanguage
+          : "en-IN";
+      startLivePartialRecognition(speechHintLang);
 
       try {
         const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
         if (AudioCtx) {
           const audioCtx = new AudioCtx();
+          if (audioCtx.state === "suspended") {
+            audioCtx.resume().catch(() => {});
+          }
           audioContextRef.current = audioCtx;
           const sourceNode = audioCtx.createMediaStreamSource(stream);
           const analyser = audioCtx.createAnalyser();
@@ -377,6 +402,7 @@ export function AudioControls({
       mediaRecorder.onstop = async () => {
         const hadSpoken = vadEngineRef.current.getHasSpoken();
         const fallbackBrowserTranscript = liveTranscriptRef.current.trim();
+        const hasFinalBrowserChunk = hasFinalSpeechChunkRef.current;
         cleanupResources();
 
         const audioBlob = new Blob(audioChunksRef.current, {
@@ -390,24 +416,37 @@ export function AudioControls({
           return;
         }
 
-        setIsTranscribing(true);
-        onTranscribingStateChange?.(true);
-
         try {
-          let ext = ".webm";
-          if ((mimeType || "").includes("ogg")) ext = ".ogg";
-          else if ((mimeType || "").includes("wav")) ext = ".wav";
-          else if ((mimeType || "").includes("mp4")) ext = ".mp4";
+          let finalizedText = "";
+          let detectedSttLang: string | undefined =
+            language && language !== "auto" ? language : undefined;
 
-          const res = await transcribeAudio(audioBlob, `recording${ext}`, language);
-          const finalizedText = (res.text || fallbackBrowserTranscript || "").trim();
+          if (shouldUseInstantTranscript(fallbackBrowserTranscript, hasFinalBrowserChunk, language)) {
+            finalizedText = fallbackBrowserTranscript;
+          } else {
+            setIsTranscribing(true);
+            onTranscribingStateChange?.(true);
+
+            let ext = ".webm";
+            if ((mimeType || "").includes("ogg")) ext = ".ogg";
+            else if ((mimeType || "").includes("wav")) ext = ".wav";
+            else if ((mimeType || "").includes("mp4")) ext = ".mp4";
+
+            const res = await transcribeAudio(audioBlob, `recording${ext}`, language);
+            finalizedText = (res.text || fallbackBrowserTranscript || "").trim();
+            if (res.language && res.language.trim()) {
+              detectedSttLang = res.language.trim();
+            }
+            setIsTranscribing(false);
+            onTranscribingStateChange?.(false);
+          }
 
           if (finalizedText.length > 0) {
             if (duplicateGuardRef.current.canSubmit(finalizedText)) {
               duplicateGuardRef.current.markSubmitting(finalizedText);
               updateLiveTranscript(finalizedText);
               try {
-                await onSendAnswer(finalizedText);
+                await onSendAnswer(finalizedText, detectedSttLang);
               } finally {
                 duplicateGuardRef.current.markFinished();
               }
@@ -513,6 +552,9 @@ export function AudioControls({
         const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
         if (!AudioCtx) return;
         const ctx = new AudioCtx();
+        if (ctx.state === "suspended") {
+          ctx.resume().catch(() => {});
+        }
         bargeInCtxRef.current = ctx;
         const src = ctx.createMediaStreamSource(stream);
         const analyser = ctx.createAnalyser();
@@ -919,6 +961,19 @@ export function AudioControls({
             >
               <FastForward className="w-3 h-3 text-gap-orange" />
               Skip question
+            </button>
+          )}
+
+          {!isProfessorMode && onRequestTeacherHelp && !isRecording && (
+            <button
+              type="button"
+              onClick={onRequestTeacherHelp}
+              disabled={isLocked || isBusyProcessing}
+              className="inline-flex items-center gap-1.5 px-3 py-1 bg-gap-orange/10 hover:bg-gap-orange/20 text-gap-orange text-xs font-mono font-bold rounded-[6px] border border-gap-orange/30 transition-colors disabled:opacity-40 cursor-pointer"
+              title="Switch to Ms. Clara (Teacher) to clarify the current concept"
+            >
+              <Hand className="w-3 h-3" />
+              I&apos;m Stuck · Ask Teacher
             </button>
           )}
         </div>

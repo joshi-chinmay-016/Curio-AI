@@ -159,5 +159,5 @@ Pedagogical Objective:
 Remember:
 1. Explain ONLY the gap ('{gap}').
 2. End with exactly ONE verification question testing this exact gap.
-3. No broad lectures. Output only the teacher response.
+3. No broad lectures. Output only the teacher response.{lang_section}
 """

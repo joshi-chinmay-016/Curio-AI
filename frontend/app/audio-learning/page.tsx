@@ -32,8 +32,21 @@ import {
   AudioSessionLanguage,
   CharacterAnimationState,
   CharacterType,
-  SUPPORTED_AUDIO_LANGUAGES,
 } from "@/types/audioLearning";
+import { CharacterId } from "@/types/performanceEngine";
+
+function detectClientTextLanguage(text: string): string | undefined {
+  if (!text) return undefined;
+  if (/[\u0900-\u097F]/.test(text)) return "hi";
+  if (/[\u0C80-\u0CFF]/.test(text)) return "kn";
+  if (/[\u0B80-\u0BFF]/.test(text)) return "ta";
+  if (/[\u0C00-\u0C7F]/.test(text)) return "te";
+  if (/[\u0D00-\u0D7F]/.test(text)) return "ml";
+  if (/[\u0980-\u09FF]/.test(text)) return "bn";
+  if (/[\u0A80-\u0AFF]/.test(text)) return "gu";
+  if (/[\u0A00-\u0A7F]/.test(text)) return "pa";
+  return undefined;
+}
 import { SessionSummary } from "@/types/history";
 import { speechService, sanitizeTextForSpeech } from "@/services/speechService";
 import { AudioTurnCoordinator, AudioCoordinatorSnapshot } from "@/services/audioStateManager";
@@ -61,8 +74,9 @@ function AudioLearningStage() {
   const [activeConcept, setActiveConcept] = useState<string>("");
   const [documentId, setDocumentId] = useState<string | undefined>();
   const [documentName, setDocumentName] = useState<string | undefined>();
-  const [language, setLanguage] = useState<AudioSessionLanguage>("en-IN");
-  const [codeSwitching, setCodeSwitching] = useState<boolean>(false);
+  const [language, setLanguage] = useState<AudioSessionLanguage>("auto");
+  const [detectedLanguage, setDetectedLanguage] = useState<string>("auto");
+  const [codeSwitching, setCodeSwitching] = useState<boolean>(true);
 
   // Collapsible sidebar & mobile drawer state
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
@@ -191,7 +205,13 @@ function AudioLearningStage() {
 
   // Speak AI response aloud through ElevenLabs/speechService and synchronize character animation and live captions
   const speakAloud = useCallback(
-    (text: string, onDone?: () => void, epoch?: number, overrideLanguage?: AudioSessionLanguage) => {
+    (
+      text: string,
+      onDone?: () => void,
+      epoch?: number,
+      overrideLanguage?: AudioSessionLanguage,
+      overrideCharacter?: CharacterId
+    ) => {
       const activeEpoch = epoch ?? coordinatorRef.current.getTurnEpoch();
       if (!coordinatorRef.current.isEpochCurrent(activeEpoch)) {
         return;
@@ -206,10 +226,21 @@ function AudioLearningStage() {
 
       coordinatorRef.current.beginGenerating(activeEpoch);
       const msgId = "audio_msg_" + Date.now();
+      const targetCharacter = overrideCharacter || characterId;
+      const inferredScriptLang = detectClientTextLanguage(cleanSpeech);
+      const rawSpeakLang =
+        overrideLanguage && overrideLanguage !== "auto"
+          ? overrideLanguage
+          : inferredScriptLang ||
+            (detectedLanguage && detectedLanguage !== "auto"
+              ? detectedLanguage
+              : language !== "auto"
+              ? language
+              : "en-IN");
 
       speechService.speak(msgId, cleanSpeech, {
-        character: characterId,
-        language: overrideLanguage || language,
+        character: targetCharacter,
+        language: rawSpeakLang,
         onLoadingStart: () => {
           if (isMountedRef.current && coordinatorRef.current.isEpochCurrent(activeEpoch)) {
             coordinatorRef.current.beginGenerating(activeEpoch);
@@ -249,15 +280,24 @@ function AudioLearningStage() {
         },
       });
     },
-    [characterId, language, handleSpeechLoading, handleSpeechStart, handleSpeechBoundary, handleSpeechEnd, handleSpeechInterrupt]
+    [
+      characterId,
+      detectedLanguage,
+      language,
+      handleSpeechLoading,
+      handleSpeechStart,
+      handleSpeechBoundary,
+      handleSpeechEnd,
+      handleSpeechInterrupt,
+    ]
   );
 
   // 1. Session Setup and Start
   const handleStartSession = async (config: AudioSessionConfig) => {
     setIsStartingSession(true);
     try {
-      const selectedLang: AudioSessionLanguage = config.language || "en-IN";
-      const selectedCS = Boolean(config.codeSwitching);
+      const selectedLang: AudioSessionLanguage = config.language || "auto";
+      const selectedCS = config.codeSwitching !== undefined ? Boolean(config.codeSwitching) : true;
       const repo = getSessionRepository();
       const newSession = await repo.createSession(
         config.topic,
@@ -278,6 +318,7 @@ function AudioLearningStage() {
       setDocumentId(config.documentId);
       setDocumentName(config.documentName);
       setLanguage(selectedLang);
+      setDetectedLanguage("auto");
       setCodeSwitching(selectedCS);
       setConsecutiveUnanswered(0);
       setTotalQuestions(1);
@@ -286,10 +327,16 @@ function AudioLearningStage() {
       setHasEndedByProfessor(false);
       setTurnIndex(1);
 
-      const initialLine = buildOpeningGreeting(config.mode, config.topic, selectedLang);
+      const initialLine = buildOpeningGreeting(config.mode, config.topic, "en-IN");
       setActiveConcept(config.topic);
       setSessionPhase("conversation");
-      speakAloud(initialLine, undefined, startEpoch, selectedLang);
+      speakAloud(
+        initialLine,
+        undefined,
+        startEpoch,
+        "en-IN",
+        config.mode === "PROFESSOR" ? "PROFESSOR" : "STUDENT"
+      );
     } catch (err: any) {
       console.error("Failed to start audio session:", err);
       curioToast.error("INITIALIZATION FAILED", err.message || "Could not start audio session.");
@@ -299,7 +346,7 @@ function AudioLearningStage() {
   };
 
   // 2. User Speaks Answer (Audio is captured and auto-submitted directly to API)
-  const handleSendAnswer = async (spokenText: string) => {
+  const handleSendAnswer = async (spokenText: string, sttDetectedLanguage?: string) => {
     if (!spokenText.trim() || isBusyProcessing) return;
 
     speechService.stop();
@@ -307,13 +354,27 @@ function AudioLearningStage() {
     setIsBusyProcessing(true);
     handleAnswerSubmit(mode);
 
+    const sttNorm = (sttDetectedLanguage || "").trim().toLowerCase();
+    const scriptLang = detectClientTextLanguage(spokenText);
+    const turnLang =
+      scriptLang ||
+      (sttNorm && !["auto", "en", "en-in"].includes(sttNorm)
+        ? sttDetectedLanguage!.trim()
+        : "auto");
+
+    if (turnLang !== "auto") {
+      setDetectedLanguage(turnLang);
+    } else if (sttNorm === "en" || sttNorm === "en-in") {
+      setDetectedLanguage("en-IN");
+    }
+
     try {
       const repo = getSessionRepository();
       const turnResult = await repo.sendMessage(
         sessionId,
         spokenText.trim(),
         "VOICE",
-        { signal, language, codeSwitching }
+        { signal, language: turnLang, codeSwitching }
       );
 
       if (!isMountedRef.current || !coordinatorRef.current.isEpochCurrent(epoch)) {
@@ -332,6 +393,10 @@ function AudioLearningStage() {
         }
       }
 
+      if (turnResult.decision?.active_concept) {
+        setActiveConcept(turnResult.decision.active_concept);
+      }
+
       const nextMode = turnResult.decision.next_mode;
       const aiContent = turnResult.ai_message.content;
       const correctness = turnResult.evaluation?.correctness ?? 0.7;
@@ -343,14 +408,22 @@ function AudioLearningStage() {
         setConsecutiveUnanswered(0);
       }
 
-      handleEvaluationReceived(
+      const targetCharacterId = handleEvaluationReceived(
         mode,
         nextMode,
         turnResult.decision.should_restore_interrupted_question,
         correctness
       );
 
-      speakAloud(aiContent, undefined, epoch);
+      const responseLang =
+        turnResult.decision?.detected_language ||
+        detectClientTextLanguage(aiContent) ||
+        (turnLang !== "auto" ? turnLang : detectedLanguage);
+      if (responseLang && responseLang !== "auto") {
+        setDetectedLanguage(responseLang);
+      }
+
+      speakAloud(aiContent, undefined, epoch, responseLang, targetCharacterId);
     } catch (err: any) {
       if (err?.name === "AbortError" || !coordinatorRef.current.isEpochCurrent(epoch)) {
         return;
@@ -361,6 +434,12 @@ function AudioLearningStage() {
       coordinatorRef.current.setError("Network error. Please tap the mic to try again.", epoch);
       curioToast.error("SUBMISSION ERROR", "Network error. Please tap the mic to try again.");
     }
+  };
+
+  // Explicit "I'm Stuck" override to switch smoothly into Teacher Ms. Clara mode
+  const handleRequestTeacherHelp = () => {
+    if (isBusyProcessing || mode !== "STUDENT") return;
+    handleSendAnswer("I'm stuck, can you explain this?", detectedLanguage);
   };
 
   // 3. Skip Question (Professor Mode specific)
@@ -609,10 +688,12 @@ function AudioLearningStage() {
                     </span>
                     <span className="font-mono text-[10px] text-navy/40 dark:text-[#F0F4F8]/40">·</span>
                     <span
-                      className="font-mono text-[10px] font-bold text-cobalt dark:text-sky-300"
-                      title={SUPPORTED_AUDIO_LANGUAGES.find((l) => l.code === language)?.label}
+                      className="font-mono text-[10px] font-bold text-cobalt dark:text-sky-300 uppercase"
+                      title="Automatic Spoken Language Detection"
                     >
-                      {language}{codeSwitching ? " · Bilingual" : ""}
+                      {detectedLanguage && detectedLanguage !== "auto"
+                        ? `AUTO · ${detectedLanguage}`
+                        : "AUTO LANG"}
                     </span>
                   </div>
 
@@ -629,8 +710,8 @@ function AudioLearningStage() {
         </header>
 
         {/* Main Page Area */}
-        <main className="flex-1 overflow-y-auto px-4 py-6 md:py-10 flex flex-col items-center justify-center">
-          <div className="max-w-4xl w-full mx-auto my-auto">
+        <main className="flex-1 overflow-y-auto px-4 py-4 md:py-6 flex flex-col items-center justify-center">
+          <div className={`${sessionPhase === "conversation" ? "max-w-6xl" : "max-w-4xl"} w-full mx-auto my-auto`}>
             {sessionPhase === "setup" && (
               <AudioSessionSetup
                 onStartSession={handleStartSession}
@@ -639,55 +720,63 @@ function AudioLearningStage() {
             )}
 
             {sessionPhase === "conversation" && (
-              <div className="w-full flex flex-col items-center gap-6">
-                {/* Central Animated Character Stage with Live Captions for AI Spoken Dialogue */}
-                <CharacterStage
-                  character={character}
-                  animationState={animationState}
-                  activeConcept={activeConcept}
-                  isTeacherIntervention={isTeacherActive}
-                  isPlayingSpeech={isPlayingSpeech}
-                  captionText={isPlayingSpeech ? currentSpeechText : ""}
-                  spokenCharIndex={spokenCharIndex}
-                  onReplaySpeech={() => speakAloud(currentSpeechText)}
-                  onStopSpeech={() => handleInterruptSpeech()}
-                />
+              <div className="w-full grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
+                {/* Left Column: Animated Character Stage & Spoken Captions */}
+                <div className="lg:col-span-6 flex flex-col items-center justify-center w-full">
+                  <CharacterStage
+                    character={character}
+                    animationState={animationState}
+                    activeConcept={activeConcept}
+                    isTeacherIntervention={isTeacherActive}
+                    isPlayingSpeech={isPlayingSpeech}
+                    captionText={isPlayingSpeech ? currentSpeechText : ""}
+                    spokenCharIndex={spokenCharIndex}
+                    onReplaySpeech={() => speakAloud(currentSpeechText)}
+                    onStopSpeech={() => handleInterruptSpeech()}
+                  />
+                </div>
 
-                {/* Speech-to-Speech Audio Controls (No Transcript Input) */}
-                <AudioControls
-                  onSendAnswer={handleSendAnswer}
-                  onSkipQuestion={mode === "PROFESSOR" ? handleSkipQuestion : undefined}
-                  onInterruptSpeech={handleInterruptSpeech}
-                  pipelineState={pipelineSnapshot.state}
-                  ttsProvider={ttsProvider}
-                  audioError={pipelineSnapshot.errorMessage}
-                  isBusyProcessing={isBusyProcessing}
-                  isGeneratingSpeech={isGeneratingSpeech}
-                  isPlayingSpeech={isPlayingSpeech}
-                  isProfessorMode={mode === "PROFESSOR"}
-                  language={language}
-                  onRecordingStateChange={(rec) => {
-                    if (rec) {
-                      coordinatorRef.current.beginListening();
-                      handleRecordingStart();
-                    } else {
-                      handleRecordingStop();
-                      if (coordinatorRef.current.getState() === "LISTENING") {
+                {/* Right Column: User Speaking Controls & Live Transcript */}
+                <div className="lg:col-span-6 flex flex-col items-center justify-center w-full">
+                  <AudioControls
+                    onSendAnswer={handleSendAnswer}
+                    onSkipQuestion={mode === "PROFESSOR" ? handleSkipQuestion : undefined}
+                    onRequestTeacherHelp={
+                      mode === "STUDENT" && !isTeacherActive ? handleRequestTeacherHelp : undefined
+                    }
+                    onInterruptSpeech={handleInterruptSpeech}
+                    pipelineState={pipelineSnapshot.state}
+                    ttsProvider={ttsProvider}
+                    audioError={pipelineSnapshot.errorMessage}
+                    isBusyProcessing={isBusyProcessing}
+                    isGeneratingSpeech={isGeneratingSpeech}
+                    isPlayingSpeech={isPlayingSpeech}
+                    isProfessorMode={mode === "PROFESSOR"}
+                    language={language}
+                    detectedLanguage={detectedLanguage}
+                    onRecordingStateChange={(rec) => {
+                      if (rec) {
+                        coordinatorRef.current.beginListening();
+                        handleRecordingStart();
+                      } else {
+                        handleRecordingStop();
+                      }
+                    }}
+                    onTranscribingStateChange={(trans) => {
+                      if (trans) {
+                        coordinatorRef.current.beginProcessing();
+                        handleTranscriptionStart();
+                      }
+                    }}
+                    onErrorStateChange={(errMsg) => {
+                      if (errMsg) {
+                        coordinatorRef.current.setError(errMsg);
+                      } else if (coordinatorRef.current.getState() === "ERROR") {
                         coordinatorRef.current.clearToIdle();
                       }
-                    }
-                  }}
-                  onTranscribingStateChange={(trans) => {
-                    if (trans) handleTranscriptionStart();
-                  }}
-                  onErrorStateChange={(errMsg) => {
-                    if (errMsg) {
-                      coordinatorRef.current.setError(errMsg);
-                    } else if (coordinatorRef.current.getState() === "ERROR") {
-                      coordinatorRef.current.clearToIdle();
-                    }
-                  }}
-                />
+                    }}
+                  />
+                </div>
               </div>
             )}
 

@@ -16,11 +16,21 @@ from backend.app.core.config import settings
 logger = logging.getLogger("curio.ai.providers.factory")
 
 
-def _build_single_provider(name: str, raise_on_error: bool = True) -> Optional[BaseAIProvider]:
+def _build_single_provider(
+    name: str,
+    raise_on_error: bool = True,
+    fast_failover: bool = False,
+) -> Optional[BaseAIProvider]:
     normalized = (name or "").strip().lower()
     if not normalized or normalized in ("none", "off", "disabled"):
         return None
     if normalized == "groq":
+        if fast_failover:
+            return GroqLLMProvider(
+                raise_on_error=raise_on_error,
+                max_retries=0,
+                timeout=min(float(getattr(settings, "GROQ_TIMEOUT_SECONDS", 30.0)), 15.0),
+            )
         return GroqLLMProvider(raise_on_error=raise_on_error)
     if normalized == "ollama":
         return OllamaLLMProvider()
@@ -62,10 +72,18 @@ def create_llm_provider(
         else:
             fallback_enabled = bool(getattr(settings, "LLM_FALLBACK_ENABLED", True))
 
-    primary = _build_single_provider(resolved_primary, raise_on_error=True)
+    primary = _build_single_provider(
+        resolved_primary,
+        raise_on_error=True,
+        fast_failover=bool(fallback_enabled),
+    )
     if primary is None:
         logger.warning("Primary provider '%s' invalid; defaulting to GroqLLMProvider.", resolved_primary)
-        primary = GroqLLMProvider(raise_on_error=True)
+        primary = GroqLLMProvider(
+            raise_on_error=True,
+            max_retries=0 if fallback_enabled else None,
+            timeout=15.0 if fallback_enabled else None,
+        )
 
     if not fallback_enabled:
         return primary
@@ -79,4 +97,8 @@ def create_llm_provider(
         getattr(primary, "provider_name", resolved_primary),
         getattr(fallback, "provider_name", resolved_fallback),
     )
-    return FallbackLLMProvider(primary=primary, fallback=fallback)
+    return FallbackLLMProvider(
+        primary=primary,
+        fallback=fallback,
+        rate_limit_cooldown_seconds=15.0,
+    )
