@@ -18,3 +18,4 @@ openai==1.54.0
 faster-whisper==1.2.1
 python-multipart==0.0.6
 av==13.1.0
+edge-tts==7.4.2

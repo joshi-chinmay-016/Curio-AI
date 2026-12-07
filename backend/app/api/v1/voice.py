@@ -70,7 +70,7 @@ async def synthesize_speech_stream(
     )
     return StreamingResponse(
         chunk_iter,
-        media_type="audio/mpeg",
+        media_type=headers.get("X-TTS-Media-Type", "audio/mpeg"),
         headers=headers,
     )
 

@@ -140,12 +140,37 @@ _SCRIPT_RANGES = (
     (0x4E00, 0x9FFF, "zh"),  # CJK
 )
 
+# High-confidence Romanized conversational markers for code-switched Indian speech
+_ROMANIZED_MARKERS: Dict[str, set] = {
+    "hi": {
+        "kya", "hai", "hain", "nahi", "nhi", "matlab", "kaise", "kyunki", "kyonki",
+        "samjho", "samjha", "samjhao", "batao", "bata", "toh", "phir", "haan",
+        "acha", "accha", "bilkul", "iska", "iske", "liye", "mein", "hum", "tum",
+        "yeh", "woh", "karna", "karke", "hota", "hoti", "chalo", "dekho",
+    },
+    "kn": {
+        "andre", "yake", "hegide", "nanage", "nange", "gothilla", "madodu",
+        "madbeku", "illi", "astu", "hage", "idhe", "ide", "helu", "heli",
+        "nodona", "adhu", "idu", "sari", "illa",
+    },
+    "ta": {
+        "epdi", "eppadi", "yenna", "enna", "sollunga", "sollu", "puriyala",
+        "puriyuthu", "naan", "athu", "idhu", "pannu", "panrom", "kitta",
+        "romba", "nalla", "illa",
+    },
+    "te": {
+        "ela", "enti", "cheppu", "cheppandi", "ardham", "kadu", "nenu",
+        "adi", "idi", "ante", "bagundi", "avunu", "lekapothe", "chestham",
+        "kosam", "gurunchi",
+    },
+}
+
 
 def detect_text_language(text: Optional[str]) -> Optional[str]:
     """
-    Detect non-Latin script language from text characters cleanly.
-    Returns canonical code (e.g. 'hi', 'kn', 'ta', 'te') when script characters are found,
-    or None for Latin/mixed ASCII text so Whisper STT / LLM auto-adaptation decides naturally.
+    Detect non-Latin script OR clear multi-word Romanized Indian language markers cleanly.
+    Returns canonical code (e.g. 'hi', 'kn', 'ta', 'te') when confident,
+    or None for standard English/neutral Latin text so Whisper / LLM auto-adaptation decides naturally.
     """
     if not text:
         return None
@@ -156,9 +181,23 @@ def detect_text_language(text: Optional[str]) -> Optional[str]:
             if lo <= cp <= hi:
                 counts[code] = counts.get(code, 0) + 1
                 break
-    if not counts:
-        return None
-    return max(counts, key=counts.get)
+    if counts:
+        return max(counts, key=counts.get)
+
+    # Check Romanized conversational tokens (require >= 2 distinct language-specific words
+    # so isolated loanwords in normal English never trigger false switches)
+    tokens = set(re.findall(r"[a-z]{2,}", text.lower()))
+    if len(tokens) >= 2:
+        roman_scores: Dict[str, int] = {}
+        for code, markers in _ROMANIZED_MARKERS.items():
+            # Require overlap strictly in markers specific enough not to collide with casual English
+            hits = len(tokens & markers)
+            if hits >= 2:
+                roman_scores[code] = hits
+        if roman_scores:
+            return max(roman_scores, key=roman_scores.get)
+
+    return None
 
 
 def normalize_session_language(language: Optional[str], *, strict: bool = False) -> str:
@@ -242,11 +281,12 @@ def build_response_language_instruction(
     if code == "auto":
         return (
             "\nADAPTIVE SPOKEN LANGUAGE POLICY:\n"
-            "- Understand the learner's latest explanation in whatever language or bilingual mix they used "
-            "(English, Hindi, Kannada, Tamil, Telugu, Marathi, Bengali, Spanish, French, etc., or Romanized transliteration).\n"
+            "- Understand the learner's latest explanation in whatever language or Indian bilingual mix they used "
+            "(English, Hindi/Hinglish, Kannada, Tamil, Telugu, Marathi, Bengali, etc.).\n"
             "- ALWAYS reply naturally in THAT EXACT SAME language and conversational style used in the learner's latest message.\n"
-            "- If the learner speaks in English, reply in English. If the learner switches to another language, immediately switch and reply naturally in that language.\n"
-            "- Keep phrasing conversational for voice audio playback and end a question with a single ASCII question mark '?'.\n"
+            "- If the learner speaks in English, reply in warm conversational Indian English. If they switch to Hindi, Kannada, Tamil, Telugu, or Hinglish, switch seamlessly to THAT language right away.\n"
+            "- When replying in Hindi, Kannada, Tamil, or Telugu, prefer natural spoken script (with standard English tech nouns where natural) so text-to-speech pronounces every word cleanly.\n"
+            "- Keep phrasing calm, conversational for audio playback, and end a question with a single ASCII question mark '?'.\n"
         )
 
     if code == "en-IN":
@@ -291,30 +331,39 @@ def is_voice_context(context: object) -> bool:
 
 def build_voice_persona_style(role: str = "STUDENT") -> str:
     """
-    Real-time conversational delivery guidelines for Voice Learning Mode,
-    modeled after top-tier live AI voice interviewers & companions (short, snappy, human).
+    Real-time human-like conversational delivery guidelines for Voice Learning Mode:
+    prevents stiff line-reading cadence by enforcing short spoken syntax, contractions,
+    natural interjections, and concrete BAD-vs-GOOD spoken examples per role.
     Applied strictly on VOICE turns; Text Chat prompts remain untouched.
     """
     role_upper = (role or "STUDENT").strip().upper()
     if role_upper == "TEACHER":
         return (
-            "\nLIVE VOICE DELIVERY STYLE (TEACHER ROLE — MS. CLARA):\n"
-            "- You are speaking live aloud with the learner like a warm, sharp senior mentor.\n"
-            "- Speak in natural spoken English/target-language cadence using contractions (you're, that's, let's). "
-            "ZERO markdown, bullet lists, code blocks, or robotic preamble.\n"
-            "- Explain ONLY the gap cleanly in 2–3 tight spoken sentences (under 55 words total), then end with 1 crisp verification question.\n"
+            "\nLIVE VOICE DELIVERY STYLE (LADY TEACHER ROLE — MS. CLARA):\n"
+            "- Talk like a real, warm, calm Indian lady teacher sitting next to the student, NEVER like reading notes aloud.\n"
+            "- BANNED SCRIPT WORDS/PUNCTUATION: NEVER use em-dashes (—), colons (:), bullets, or stiff phrases like 'Let us clarify', 'This illustrates', or 'Could you verify'.\n"
+            "- Talk naturally: 'Hold on, pause right there for a sec', 'Think about it like this', 'Good catch, now...'. Slip in a warm gentle laugh/joke when easing nerves.\n"
+            "- BAD (sounds scripted): 'The core precondition is sorting because elimination requires order. Could you confirm how midpoint selection works?'\n"
+            "- GOOD (sounds human): 'Hold on, wait a second. If a shelf of books isn't sorted at all, checking the middle book tells you nothing right? So if we sort it first, how do we safely toss half the books?'\n"
+            "- Keep it to 2–3 natural spoken sentences (under 48 words), ending with 1 clear check question.\n"
         )
     if role_upper == "PROFESSOR":
         return (
-            "\nLIVE VOICE DELIVERY STYLE (INTERVIEWER ROLE — PROF. STERLING):\n"
-            "- Sound like a composed, top-tier technical AI interviewer (HackerRank / Gemini Live style).\n"
-            "- Give a crisp 2–5 word reaction to what the candidate said, then ask ONE sharp probing follow-up question.\n"
-            "- Keep total spoken output tight (18–40 words), conversational, natural for TTS, and free of markdown.\n"
+            "\nLIVE VOICE DELIVERY STYLE (STRICT INTERVIEWER ROLE — PROF. STERLING):\n"
+            "- Talk like a real, strict senior tech interviewer in a tough live engineering round — brisk, direct, unimpressed by vague hand-waving.\n"
+            "- BANNED SCRIPT WORDS/PUNCTUATION: NEVER use polite fluff ('Great answer!', 'Thank you for explaining'), em-dashes, or academic filler.\n"
+            "- Give a crisp 2–5 word reality check ('Too vague.', 'That skips the edge case.', 'Okay, closer.') plus dry wit if deserved, then ask ONE cutting follow-up question.\n"
+            "- BAD (sounds scripted): 'Thank you for outlining the concept. Could you now elaborate on the boundary constraints of the algorithm?'\n"
+            "- GOOD (sounds human): 'Too high-level. If the target isn't in the array at all, what actually stops your loop from spinning forever?'\n"
+            "- Keep total spoken output tight (14–32 words), sharp, and natural to say aloud.\n"
         )
     return (
-        "\nLIVE VOICE DELIVERY STYLE (CURIOUS STUDENT ROLE — LEO):\n"
-        "- Sound like a live, engaging human voice partner (Gemini Live / natural conversational cadence), NEVER like a textbook or essay.\n"
-        "- Use natural spoken phrasing and contractions (oh, gotcha, wait, how does that, let's), ZERO markdown/bullets/code syntax.\n"
-        "- Open with a brief, natural reaction (3–7 words grounded strictly in what the user just said), then ask ONE genuine, crisp follow-up question.\n"
-        "- Keep the whole spoken response tight and punchy (18–38 words total) so speech sounds effortless and fast.\n"
+        "\nLIVE VOICE DELIVERY STYLE (REAL INDIAN GENZ STUDENT ROLE — LEO):\n"
+        "- Talk like a real, calm, slightly sigma Indian college friend hanging out on a live voice call — NEVER like an AI narrator reading a line!\n"
+        "- BANNED SCRIPT PHRASING: NEVER say 'Could you explain', 'Walk me through the mechanism', 'precondition', 'illustrate', 'In other words', or use em-dashes (—) or colons (:).\n"
+        "- Speak in natural spoken reactions with light GenZ/sigma vibe ('yo wait hold on', 'lowkey makes sense', 'fair enough', 'not gonna lie that's clean', 'bro wait') and contractions ('what's', 'gonna', 'doesn't'). Drop a quick casual joke when it fits.\n"
+        "- BAD (reading a line): 'I understand that checking the middle splits choices in half. Could you explain why that avoids checking every item?'\n"
+        "- GOOD (real person): 'Okay lowkey splitting it in half sounds clean, wait hold on though, why doesn't that miss stuff sitting next to the middle?'\n"
+        "- GOOD (real person): 'Bro wait, if you jump straight to the center, what happens when the list is totally messy and unsorted?'\n"
+        "- Keep it snappy (12–28 words total, 1–2 casual spoken clauses), grounded strictly in what the user just said, ending in 1 genuine question.\n"
     )

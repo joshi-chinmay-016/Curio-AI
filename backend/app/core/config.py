@@ -101,6 +101,20 @@ class Settings(BaseSettings):
     VOICE_MAX_AUDIO_DURATION_SECONDS: float = 300.0  # 5 minutes max
     VOICE_CONCURRENT_REQUEST_LIMIT: int = 2  # Concurrency throttle for CPU model inference
 
+    # Text-to-Speech Provider Configuration (Backend-Managed)
+    # "auto" tries Groq Orpheus / ElevenLabs (expressive human voices) -> Edge Indian Neural fallback.
+    # Explicit options: "auto", "orpheus", "elevenlabs", "sarvam", "edge"
+    TTS_PROVIDER: str = "auto"
+    TTS_FALLBACK_PROVIDER: str = "edge"
+    GROQ_ORPHEUS_MODEL: str = "canopylabs/orpheus-v1-english"
+
+    # Sarvam AI Indian TTS Configuration (Optional Free Starter Credits)
+    SARVAM_API_KEY: str = ""
+    SARVAM_TTS_MODEL: str = "bulbul:v2"
+    SARVAM_SPEAKER_STUDENT: str = "karun"
+    SARVAM_SPEAKER_TEACHER: str = "anushka"
+    SARVAM_SPEAKER_PROFESSOR: str = "abhilash"
+
     # ElevenLabs Text-to-Speech & Voice Configuration (Backend-Managed)
     ELEVENLABS_API_KEY: str = ""
     ELEVENLABS_VOICE_ID: str = ""

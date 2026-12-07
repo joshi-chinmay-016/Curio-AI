@@ -373,7 +373,12 @@ class QuestionValidator:
         is_valid = len(rejection_reasons) == 0
         score = 0.0
         if is_valid:
-            brevity_bonus = 0.2 if 15 <= len(words) <= 90 else 0.0
+            from backend.app.ai.languages import is_voice_context
+            if is_voice_context(context):
+                # In live voice mode, favor punchy natural spoken turns (9-42 words)
+                brevity_bonus = 0.25 if 9 <= len(words) <= 42 else (0.1 if len(words) <= 65 else 0.0)
+            else:
+                brevity_bonus = 0.2 if 15 <= len(words) <= 90 else 0.0
             score = round(0.8 * relevance_score + brevity_bonus, 3)
 
         return QuestionValidation(

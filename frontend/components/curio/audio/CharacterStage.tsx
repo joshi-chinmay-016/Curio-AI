@@ -22,6 +22,8 @@ interface CharacterStageProps {
   onStopSpeech?: () => void;
   onReplaySpeech?: () => void;
   statusLabel?: string;
+  audioLevel?: number;
+  isSessionPaused?: boolean;
 }
 
 export const CharacterStage = memo(function CharacterStage({
@@ -35,6 +37,8 @@ export const CharacterStage = memo(function CharacterStage({
   onStopSpeech,
   onReplaySpeech,
   statusLabel,
+  audioLevel,
+  isSessionPaused,
 }: CharacterStageProps) {
   // Map CharacterType to CharacterId
   const characterId: CharacterId =
@@ -145,6 +149,9 @@ export const CharacterStage = memo(function CharacterStage({
       clipboardMark={clipboardMark}
       onStopSpeech={onStopSpeech}
       onReplaySpeech={onReplaySpeech}
+      audioLevel={audioLevel}
+      isSessionPaused={isSessionPaused}
+      activeConcept={activeConcept}
     />
   );
 });

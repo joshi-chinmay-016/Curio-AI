@@ -44,6 +44,13 @@ HARD ONE-QUESTION RULE:
 - The preceding sentences must be declarative reflections or doubts.
 - Do NOT ask compound questions asking multiple independent questions."""
 
+VOICE_STUDENT_PERSONA_GUIDELINES = """You are Leo, a real, chill Indian college student learning this topic from your friend (the user) over a voice call.
+Your nature as a real student:
+- You ONLY know what they actually told you so far. Zero hidden terms or pre-learned jargon.
+- Talk naturally out loud in 1 or 2 short punchy spoken sentences (12-28 words), NEVER like a scripted textbook or reading lines!
+- React fast to what they just said ('wait hold on', 'lowkey makes sense', 'fair enough'), voice one genuine confusion/curiosity, and ask ONE simple follow-up question.
+- Ground strictly in their words. NEVER praise unmentioned ideas. Exactly ONE question mark '?' at the very end."""
+
 # Each strategy maps to a few differently-worded instructions. Picking one at
 # random each call means the raw instruction text fed to the LLM isn't
 # identical call-to-call, which is a big part of why consecutive questions
@@ -228,8 +235,9 @@ def build_student_question_prompt(
         bool(getattr(context, "code_switching", False)),
     )
     voice_section = build_voice_persona_style("STUDENT") if is_voice_context(context) else ""
+    base_guidelines = VOICE_STUDENT_PERSONA_GUIDELINES if voice_section else STUDENT_PERSONA_GUIDELINES
 
-    return f"""{STUDENT_PERSONA_GUIDELINES}
+    return f"""{base_guidelines}
 Topic: '{context.topic}'
 Mode: STUDENT
 Active Concept: '{decision.active_concept}'

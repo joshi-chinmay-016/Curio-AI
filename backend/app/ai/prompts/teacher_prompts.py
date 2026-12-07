@@ -141,8 +141,13 @@ def build_teacher_prompt(
         bool(getattr(context, "code_switching", False)),
     )
     voice_section = build_voice_persona_style("TEACHER") if is_voice_context(context) else ""
+    voice_override = (
+        "\nSPOKEN MODE OVERRIDE: Keep your answer short, warm, and natural like a lady teacher speaking face-to-face. Skip em-dashes, colons, and stiff transitions."
+        if voice_section
+        else ""
+    )
 
-    return f"""{TEACHER_PERSONA_GUIDELINES}
+    return f"""{TEACHER_PERSONA_GUIDELINES}{voice_override}
 Topic: '{context.topic}'
 Mode: TEACHER
 Identified Knowledge Gap: '{gap}'

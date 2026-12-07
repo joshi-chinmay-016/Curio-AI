@@ -292,7 +292,7 @@ def evaluation_node(state: Dict[str, Any]) -> Dict[str, Any]:
         is_teacher_mode = context.current_mode == Mode.TEACHER or (
             hasattr(context.current_mode, "value") and context.current_mode.value == "TEACHER"
         )
-        from backend.app.ai.languages import detect_text_language
+        from backend.app.ai.languages import detect_text_language, is_voice_context
         msg_script_lang = detect_text_language(latest_user_msg)
         sess_lang = (getattr(context, "language", "auto") or "auto").strip().lower()
         is_multilingual_turn = (msg_script_lang is not None) or (sess_lang not in ("", "auto", "en", "en-in"))
@@ -709,7 +709,7 @@ def response_node(state: Dict[str, Any]) -> Dict[str, Any]:
         content = selection_res.selected_candidate.question_text
 
         # If learner response was irrelevant / off-topic (and turn is English), prefix with gentle redirection (Section 49)
-        from backend.app.ai.languages import detect_text_language
+        from backend.app.ai.languages import detect_text_language, is_voice_context
         latest_u_msg = next(
             (m.content for m in reversed(context.history) if getattr(m, "role", None) == Role.USER or getattr(m, "sender", "").upper() == "USER"),
             "",
@@ -720,12 +720,19 @@ def response_node(state: Dict[str, Any]) -> Dict[str, Any]:
             or detect_text_language(content) is not None
             or sess_lang_resp not in ("", "auto", "en", "en-in")
         )
+        is_voice_turn = is_voice_context(context)
         if not is_multilingual_resp and assessment and assessment.relevance_level in (RelevanceLevel.IRRELEVANT, RelevanceLevel.UNCERTAIN):
             clean_term = (spec.target_concept if spec else (context.active_concept or context.topic)).replace("_", " ")
-            content = f"That doesn't address the question yet. Let's focus on {clean_term}.\n\n{content}"
+            if is_voice_turn:
+                content = f"Wait, you kind of lost me there, let's bring it back to {clean_term}. {content}"
+            else:
+                content = f"That doesn't address the question yet. Let's focus on {clean_term}.\n\n{content}"
         elif not is_multilingual_resp and interpretation.intent == TurnIntent.CLARIFICATION_REQUEST:
             clean_term = spec.target_concept.replace("_", " ")
-            content = f"By that, I'm referring to the core mechanism of {clean_term}.\n\n{content}"
+            if is_voice_turn:
+                content = f"Oh right, by that I meant {clean_term}. {content}"
+            else:
+                content = f"By that, I'm referring to the core mechanism of {clean_term}.\n\n{content}"
 
         target_concept = spec.target_concept if spec else (context.active_concept or context.topic)
         content = enforce_single_student_question(

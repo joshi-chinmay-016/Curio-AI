@@ -1,4 +1,4 @@
-import { SpeechOptions, SpeechPlaybackState, SpeechProvider } from "@/types/speech";
+import { SpeechOptions, SpeechPlaybackState, SpeechProvider, TTSProviderType } from "@/types/speech";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api/v1";
 
@@ -294,7 +294,7 @@ export class CurioSpeechService implements SpeechProvider {
   private isCurrentlyLoading: boolean = false;
   private isCurrentlyPlaying: boolean = false;
   private isCurrentlyPaused: boolean = false;
-  private activeProvider: "elevenlabs" | "browser" | null = null;
+  private activeProvider: TTSProviderType | null = null;
   private lastError: string | null = null;
   private listeners: Set<(state: SpeechPlaybackState) => void> = new Set();
 
@@ -428,7 +428,7 @@ export class CurioSpeechService implements SpeechProvider {
   }
 
   public pause(): void {
-    if (this.activeProvider === "elevenlabs" && this.currentAudio) {
+    if (this.activeProvider && this.activeProvider !== "browser" && this.currentAudio) {
       this.currentAudio.pause();
       this.isCurrentlyPaused = true;
       this.notify();
@@ -438,7 +438,7 @@ export class CurioSpeechService implements SpeechProvider {
   }
 
   public resume(): void {
-    if (this.activeProvider === "elevenlabs" && this.currentAudio) {
+    if (this.activeProvider && this.activeProvider !== "browser" && this.currentAudio) {
       this.currentAudio.play().catch(() => {});
       this.isCurrentlyPaused = false;
       this.notify();
@@ -518,12 +518,25 @@ export class CurioSpeechService implements SpeechProvider {
         throw new Error(errPayload.detail || `TTS HTTP ${response.status}`);
       }
 
+      const serverProvider = response.headers?.get?.("X-TTS-Provider")?.toLowerCase();
+      if (
+        serverProvider === "groq-orpheus" ||
+        serverProvider === "edge-tts" ||
+        serverProvider === "sarvam" ||
+        serverProvider === "elevenlabs"
+      ) {
+        this.activeProvider = serverProvider;
+        this.notify();
+      }
+
       const ttsWarning = response.headers?.get?.("X-TTS-Warning");
       if (ttsWarning) {
         console.warn("[speechService]", ttsWarning);
       }
 
+      const contentType = (response.headers?.get?.("content-type") || "audio/mpeg").toLowerCase();
       const canStreamMediaSource =
+        contentType.includes("mpeg") &&
         typeof MediaSource !== "undefined" &&
         typeof MediaSource.isTypeSupported === "function" &&
         MediaSource.isTypeSupported("audio/mpeg") &&

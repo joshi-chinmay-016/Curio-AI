@@ -317,3 +317,27 @@ def test_voice_persona_style_scoped_strictly_to_voice_mode():
     text_teacher = build_teacher_prompt(text_ctx, gap="midpoint boundary check")
     assert "LIVE VOICE DELIVERY STYLE" in voice_teacher
     assert "LIVE VOICE DELIVERY STYLE" not in text_teacher
+
+
+def test_romanized_code_switched_detection_and_calm_indian_voice_tone():
+    """Romanized Indian Hinglish/Kanglish/Tanglish/Tenglish speech must auto-detect cleanly."""
+    from backend.app.ai.languages import build_voice_persona_style
+
+    assert detect_text_language("Binary search mein hum beech ka element dekhte hai") == "hi"
+    assert detect_text_language("Binary search andre illi middle element check madodu") == "kn"
+    assert detect_text_language("Idhu epdi work aaguthu sollunga") == "ta"
+    assert detect_text_language("Adi ela pani chestham cheppu") == "te"
+    # Normal English must NOT false-trigger regional language detection
+    assert detect_text_language("In binary search we check the middle element first") is None
+
+    style = build_voice_persona_style("STUDENT")
+    assert "calm" in style.lower()
+    assert "indian" in style.lower()
+    assert "genz" in style.lower()
+    assert "joke" in style.lower()
+
+    teacher_style = build_voice_persona_style("TEACHER")
+    assert "lady teacher" in teacher_style.lower()
+
+    prof_style = build_voice_persona_style("PROFESSOR")
+    assert "strict" in prof_style.lower()

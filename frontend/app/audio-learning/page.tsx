@@ -51,6 +51,7 @@ function detectClientTextLanguage(text: string): string | undefined {
 }
 import { SessionSummary } from "@/types/history";
 import { speechService, sanitizeTextForSpeech } from "@/services/speechService";
+import { TTSProviderType } from "@/types/speech";
 import { AudioTurnCoordinator, AudioCoordinatorSnapshot } from "@/services/audioStateManager";
 import { isRepeatRequestPhrase } from "@/services/voiceTurnEngine";
 import { getSessionRepository, StoredSession } from "@/services/sessionRepository";
@@ -131,6 +132,7 @@ function AudioLearningStage() {
   const [isBusyProcessing, setIsBusyProcessing] = useState<boolean>(false);
   const [isStartingSession, setIsStartingSession] = useState<boolean>(false);
   const [isSessionPaused, setIsSessionPaused] = useState<boolean>(false);
+  const [liveMicVolume, setLiveMicVolume] = useState<number>(0);
 
   // Performance Stats
   const [turnIndex, setTurnIndex] = useState<number>(1);
@@ -151,7 +153,7 @@ function AudioLearningStage() {
   const [pipelineSnapshot, setPipelineSnapshot] = useState<AudioCoordinatorSnapshot>(
     () => coordinatorRef.current.getSnapshot()
   );
-  const [ttsProvider, setTtsProvider] = useState<"elevenlabs" | "browser" | null>(null);
+  const [ttsProvider, setTtsProvider] = useState<TTSProviderType | null>(null);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -209,7 +211,7 @@ function AudioLearningStage() {
           case "te":
             return `నమస్కారం! నేను లియోను. ${sessionTopic} గురించి నాకు సులభంగా వివరించగలరా, మరియు ఇది ఎందుకు ముఖ్యం?`;
           default:
-            return `Hey! I'm Leo, and I'm trying to wrap my head around ${sessionTopic}. In plain words, what's the core idea and why does it matter?`;
+            return `Yo, ${sessionTopic}! Hit me with the quick version, how does this actually work and why's it even a big deal?`;
         }
       }
       switch (lang) {
@@ -222,7 +224,7 @@ function AudioLearningStage() {
         case "te":
           return `${sessionTopic} పరీక్షకు స్వాగతం. దయచేసి ${sessionTopic} యొక్క ప్రాథమిక సూత్రాన్ని స్పష్టంగా వివరించి ఒక ఉదాహరణ ఇవ్వండి.`;
         default:
-          return `Welcome to your live session on ${sessionTopic}. Let's dive right in — how does the core mechanism work, and what concrete example proves it?`;
+          return `Let's get right into ${sessionTopic}. Skip textbook definitions, walk me through the core mechanism cleanly and give one concrete edge case.`;
       }
     },
     []
@@ -644,6 +646,25 @@ function AudioLearningStage() {
     curioToast.success("TOPIC LOADED", `Ready to practice "${topicName}" with voice!`);
   };
 
+  const isCinemaActive = sessionPhase === "conversation";
+  const ambientOrbPrimary =
+    isPlayingSpeech
+      ? "bg-emerald-500/18"
+      : animationState === "recording" || animationState === "listening"
+      ? "bg-rose-500/18"
+      : isTeacherActive || character === "teacher"
+      ? "bg-[#FF6B1A]/18"
+      : character === "professor"
+      ? "bg-amber-400/12"
+      : "bg-[#3A63FF]/20";
+
+  const ambientOrbSecondary =
+    isTeacherActive || character === "teacher"
+      ? "bg-amber-500/12"
+      : character === "professor"
+      ? "bg-slate-400/14"
+      : "bg-cyan-500/14";
+
   return (
     <div className="h-screen flex bg-ice dark:bg-[#070D18] text-navy dark:text-[#F0F4F8] overflow-hidden selection:bg-cobalt selection:text-white">
       <DiagonalSweepTransition />
@@ -661,15 +682,44 @@ function AudioLearningStage() {
       />
 
       {/* Central Audio Learning Workspace */}
-      <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden bg-ice dark:bg-[#070D18] relative">
+      <div
+        className={`flex-1 flex flex-col min-w-0 h-full overflow-hidden relative transition-colors duration-700 ${
+          isCinemaActive
+            ? "bg-[#050C18] text-slate-100"
+            : "bg-ice dark:bg-[#070D18]"
+        }`}
+      >
+        {/* Ambient Cinema Radial Spotlight & Corner Glow Orbs (Conversation Phase) */}
+        {isCinemaActive && (
+          <div className="absolute inset-0 pointer-events-none overflow-hidden z-0" aria-hidden="true">
+            <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top,rgba(11,28,52,0.85),#050C18_70%)]" />
+            <div
+              className={`absolute -top-32 -left-24 w-[440px] h-[440px] rounded-full blur-[120px] transition-colors duration-1000 ${ambientOrbPrimary}`}
+            />
+            <div
+              className={`absolute -bottom-36 -right-24 w-[460px] h-[460px] rounded-full blur-[130px] transition-colors duration-1000 ${ambientOrbSecondary}`}
+            />
+          </div>
+        )}
+
         {/* Header Bar */}
-        <header className="w-full bg-white dark:bg-[#080F1A] border-b border-fog dark:border-[#1E3652] px-4 md:px-6 py-3 sticky top-0 z-30 shadow-xs shrink-0">
+        <header
+          className={`w-full border-b px-4 md:px-6 py-3 sticky top-0 z-30 shrink-0 transition-colors duration-500 ${
+            isCinemaActive
+              ? "bg-[#060E1C]/85 border-white/10 backdrop-blur-xl shadow-[0_8px_30px_rgba(0,0,0,0.45)]"
+              : "bg-white dark:bg-[#080F1A] border-fog dark:border-[#1E3652] shadow-xs"
+          }`}
+        >
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
               {/* Mobile menu trigger */}
               <button
                 onClick={() => setMobileSidebarOpen(true)}
-                className="p-1.5 text-navy/70 dark:text-[#F0F4F8]/70 hover:text-navy dark:hover:text-white hover:bg-ice dark:hover:bg-[#101F33] rounded-[4px] md:hidden cursor-pointer"
+                className={`p-1.5 rounded-[4px] md:hidden cursor-pointer ${
+                  isCinemaActive
+                    ? "text-slate-300 hover:text-white hover:bg-white/10"
+                    : "text-navy/70 dark:text-[#F0F4F8]/70 hover:text-navy dark:hover:text-white hover:bg-ice dark:hover:bg-[#101F33]"
+                }`}
                 aria-label="Open sessions sidebar"
                 title="Open previous sessions"
               >
@@ -678,7 +728,11 @@ function AudioLearningStage() {
 
               <Link
                 href="/dashboard"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-ice dark:bg-[#101F33] hover:bg-ice/80 dark:hover:bg-[#162B47] border border-fog dark:border-[#1E3652] rounded-[6px] font-mono text-xs font-bold text-navy/70 dark:text-[#F0F4F8]/70 hover:text-navy dark:hover:text-white transition-colors cursor-pointer"
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 border rounded-[6px] font-mono text-xs font-bold transition-colors cursor-pointer ${
+                  isCinemaActive
+                    ? "bg-white/[0.06] hover:bg-white/12 border-white/12 text-slate-300 hover:text-white"
+                    : "bg-ice dark:bg-[#101F33] hover:bg-ice/80 dark:hover:bg-[#162B47] border-fog dark:border-[#1E3652] text-navy/70 dark:text-[#F0F4F8]/70 hover:text-navy dark:hover:text-white"
+                }`}
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">DASHBOARD</span>
@@ -686,17 +740,21 @@ function AudioLearningStage() {
 
               <Link
                 href="/"
-                className="font-mono text-xl font-bold tracking-wider text-navy dark:text-[#F0F4F8] hover:text-cobalt transition-colors"
+                className={`font-mono text-xl font-bold tracking-wider transition-colors ${
+                  isCinemaActive
+                    ? "text-white hover:text-sky-300"
+                    : "text-navy dark:text-[#F0F4F8] hover:text-cobalt"
+                }`}
               >
                 CURIO<span className="text-gap-orange">.</span>
               </Link>
 
               {sessionPhase === "conversation" ? (
-                <div className="hidden md:flex items-center gap-2 pl-3 border-l border-fog dark:border-[#1E3652]">
-                  <span className="font-mono text-[10px] uppercase font-bold text-navy/40 dark:text-[#F0F4F8]/40">
+                <div className="hidden md:flex items-center gap-2 pl-3 border-l border-white/15">
+                  <span className="font-mono text-[10px] uppercase font-bold text-slate-400">
                     TOPIC:
                   </span>
-                  <span className="font-heading text-xs font-bold text-navy dark:text-[#F0F4F8] truncate max-w-[200px]">
+                  <span className="font-heading text-xs font-bold text-white truncate max-w-[200px]">
                     {topic}
                   </span>
                 </div>
@@ -725,30 +783,30 @@ function AudioLearningStage() {
             <div className="flex items-center gap-3">
               {sessionPhase === "conversation" && (
                 <>
-                  <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-ice dark:bg-[#101F33] border border-fog dark:border-[#1E3652] rounded-full">
+                  <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-white/[0.06] border border-white/12 rounded-full backdrop-blur-md">
                     <span
                       className={`w-2 h-2 rounded-full ${
                         isTeacherActive
-                          ? "bg-gap-orange animate-pulse"
+                          ? "bg-[#FF6B1A] animate-pulse"
                           : mode === "PROFESSOR"
-                          ? "bg-navy dark:bg-cobalt"
-                          : "bg-cobalt"
+                          ? "bg-amber-300"
+                          : "bg-[#3A63FF]"
                       }`}
                     />
-                    <span className="font-mono text-[11px] font-bold text-navy dark:text-[#F0F4F8] uppercase">
+                    <span className="font-mono text-[11px] font-bold text-white uppercase">
                       {isTeacherActive
                         ? "TEACHER INTERVENTION"
                         : mode === "PROFESSOR"
                         ? "PROFESSOR MODE"
                         : "STUDENT MODE"}
                     </span>
-                    <span className="font-mono text-[10px] text-navy/40 dark:text-[#F0F4F8]/40">·</span>
-                    <span className="font-mono text-[10px] uppercase font-semibold text-navy/60 dark:text-[#F0F4F8]/60">
+                    <span className="font-mono text-[10px] text-white/30">·</span>
+                    <span className="font-mono text-[10px] uppercase font-semibold text-slate-300">
                       Turn {turnIndex}
                     </span>
-                    <span className="font-mono text-[10px] text-navy/40 dark:text-[#F0F4F8]/40">·</span>
+                    <span className="font-mono text-[10px] text-white/30">·</span>
                     <span
-                      className="font-mono text-[10px] font-bold text-cobalt dark:text-sky-300 uppercase"
+                      className="font-mono text-[10px] font-bold text-sky-300 uppercase"
                       title="Automatic Spoken Language Detection"
                     >
                       {detectedLanguage && detectedLanguage !== "auto"
@@ -762,8 +820,8 @@ function AudioLearningStage() {
                     data-testid="header-pause-toggle"
                     className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-mono font-bold uppercase border rounded-[6px] transition-colors cursor-pointer ${
                       isSessionPaused
-                        ? "bg-emerald-600 text-white border-emerald-700 hover:bg-emerald-700"
-                        : "text-amber-700 dark:text-amber-300 border-amber-300 dark:border-amber-700/60 bg-amber-50/70 dark:bg-amber-950/30 hover:bg-amber-100 dark:hover:bg-amber-950/50"
+                        ? "bg-emerald-600 text-white border-emerald-500 hover:bg-emerald-500"
+                        : "text-amber-200 border-amber-400/35 bg-amber-500/15 hover:bg-amber-500/25"
                     }`}
                     title={isSessionPaused ? "Resume audio session" : "Temporarily pause audio session"}
                   >
@@ -782,7 +840,7 @@ function AudioLearningStage() {
 
                   <button
                     onClick={handleEndSession}
-                    className="px-3 py-1.5 text-xs font-mono font-bold uppercase text-navy/60 dark:text-[#F0F4F8]/60 hover:text-rose-600 dark:hover:text-rose-400 border border-fog dark:border-[#1E3652] hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-[6px] transition-colors cursor-pointer"
+                    className="px-3 py-1.5 text-xs font-mono font-bold uppercase text-slate-300 hover:text-rose-300 border border-white/15 hover:border-rose-400/40 hover:bg-rose-500/15 rounded-[6px] transition-colors cursor-pointer"
                   >
                     FINISH SESSION
                   </button>
@@ -793,7 +851,7 @@ function AudioLearningStage() {
         </header>
 
         {/* Main Page Area */}
-        <main className="flex-1 overflow-y-auto px-4 py-4 md:py-6 flex flex-col items-center justify-center">
+        <main className="relative z-10 flex-1 overflow-y-auto px-4 py-4 md:py-6 flex flex-col items-center justify-center">
           <div className={`${sessionPhase === "conversation" ? "max-w-6xl" : "max-w-4xl"} w-full mx-auto my-auto`}>
             {sessionPhase === "setup" && (
               <AudioSessionSetup
@@ -805,8 +863,8 @@ function AudioLearningStage() {
             {sessionPhase === "conversation" && (
               <div className="w-full flex flex-col gap-4">
                 {isSessionPaused && (
-                  <div className="w-full px-4 py-2.5 rounded-[10px] border border-amber-400/50 bg-amber-50 dark:bg-amber-950/40 flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex items-center gap-2 text-xs font-mono font-bold text-amber-800 dark:text-amber-200 uppercase tracking-wide">
+                  <div className="w-full px-4 py-2.5 rounded-[12px] border border-amber-400/40 bg-amber-500/10 backdrop-blur-md flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2 text-xs font-mono font-bold text-amber-200 uppercase tracking-wide">
                       <Pause className="w-3.5 h-3.5" />
                       <span>
                         Session Temporarily Paused · Microphone is off and your progress is saved
@@ -815,7 +873,7 @@ function AudioLearningStage() {
                     <button
                       type="button"
                       onClick={handleToggleSessionPause}
-                      className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-[6px] font-mono text-[11px] font-bold uppercase cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded-[6px] font-mono text-[11px] font-bold uppercase cursor-pointer"
                     >
                       <Play className="w-3 h-3 fill-current" />
                       Resume Session
@@ -823,9 +881,9 @@ function AudioLearningStage() {
                   </div>
                 )}
                 {isTeacherActive && (
-                  <div className="w-full px-4 py-2 rounded-[10px] border border-gap-orange/35 bg-gap-orange/10 dark:bg-gap-orange/15 flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-2 text-xs font-mono font-bold text-gap-orange uppercase tracking-wide">
-                      <span className="w-2 h-2 rounded-full bg-gap-orange animate-ping" />
+                  <div className="w-full px-4 py-2 rounded-[12px] border border-[#FF6B1A]/40 bg-[#FF6B1A]/15 backdrop-blur-md flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2 text-xs font-mono font-bold text-amber-200 uppercase tracking-wide">
+                      <span className="w-2 h-2 rounded-full bg-[#FF6B1A] animate-ping" />
                       <span>
                         Role Handoff · Ms. Clara stepped in to guide this concept before returning to Leo
                       </span>
@@ -843,6 +901,8 @@ function AudioLearningStage() {
                     isPlayingSpeech={isPlayingSpeech}
                     captionText={isPlayingSpeech ? currentSpeechText : ""}
                     spokenCharIndex={spokenCharIndex}
+                    audioLevel={liveMicVolume}
+                    isSessionPaused={isSessionPaused}
                     onReplaySpeech={() => {
                       const replayTarget = lastSpokenQuestionRef.current || currentSpeechText;
                       if (replayTarget) {
@@ -881,11 +941,14 @@ function AudioLearningStage() {
                     onTogglePause={handleToggleSessionPause}
                     language={language}
                     detectedLanguage={detectedLanguage}
+                    studioTheme="cinema"
+                    onVolumeLevelChange={setLiveMicVolume}
                     onRecordingStateChange={(rec) => {
                       if (rec) {
                         coordinatorRef.current.beginListening();
                         handleRecordingStart();
                       } else {
+                        setLiveMicVolume(0);
                         handleRecordingStop();
                       }
                     }}

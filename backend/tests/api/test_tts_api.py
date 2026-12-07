@@ -237,3 +237,125 @@ def test_tts_role_voice_separation_and_persona_settings(monkeypatch):
     assert student_call["json"]["voice_settings"]["style"] >= 0.28
     assert teacher_call["json"]["voice_settings"]["similarity_boost"] >= 0.80
     assert prof_call["json"]["voice_settings"]["stability"] >= 0.55
+
+
+def test_edge_indian_gender_voices_and_router_fallback(monkeypatch):
+    """
+    Free EdgeIndianTTSService must route Indian voices by role gender & language
+    and act as automatic fallback when primary ElevenLabs/Sarvam fails (offline mocked).
+    """
+    import asyncio
+    import edge_tts
+    from fastapi import HTTPException
+    from backend.app.services.tts_service import (
+        EdgeIndianTTSService,
+        CurioTTSRouterService,
+        EDGE_INDIAN_VOICE_MATRIX,
+    )
+
+    edge_svc = EdgeIndianTTSService()
+    for lang in ("en-IN", "hi", "kn", "ta", "te"):
+        s_voice, _, s_rate, s_pitch, _ = edge_svc.resolve_voice_profile("STUDENT", lang)
+        t_voice, _, t_rate, t_pitch, _ = edge_svc.resolve_voice_profile("TEACHER", lang)
+        p_voice, _, p_rate, p_pitch, _ = edge_svc.resolve_voice_profile("PROFESSOR", lang)
+        assert s_voice != t_voice, f"Student (male) and Teacher (female) must differ for {lang}"
+        assert p_pitch != s_pitch, f"Professor pitch must differ from Student for {lang}"
+
+    # Verify fallback to en-IN-NeerjaNeural if NeerjaExpressiveNeural fails, plus router ElevenLabs->Edge failover
+    attempted_voices = []
+
+    class _FakeCommunicate:
+        def __init__(self, text, voice, rate="+0%", pitch="+0Hz"):
+            attempted_voices.append((voice, rate, pitch))
+            self._voice = voice
+
+        async def stream(self):
+            if self._voice == EDGE_INDIAN_VOICE_MATRIX["en"]["TEACHER"][0]:
+                raise RuntimeError("Expressive voice temporarily unavailable")
+            yield {"type": "audio", "data": b"EDGE_MP3_BYTES"}
+
+    monkeypatch.setattr(edge_tts, "Communicate", _FakeCommunicate)
+
+    router = CurioTTSRouterService()
+    monkeypatch.setattr(router, "_refresh_router_env", lambda: None)
+    router._provider_name = "elevenlabs"
+    router._fallback_name = "edge"
+
+    async def _fail_elevenlabs(*args, **kwargs):
+        raise HTTPException(status_code=502, detail="ElevenLabs 402 plan required")
+
+    monkeypatch.setattr(router._elevenlabs, "prepare_stream", _fail_elevenlabs)
+
+    async def _run():
+        chunks_it, headers = await router.prepare_stream("Let us break this down calmly.", "TEACHER", "en-IN")
+        chunks = [c async for c in chunks_it]
+        assert chunks == [b"EDGE_MP3_BYTES"]
+        assert headers["X-TTS-Provider"] == "edge-tts"
+        assert headers["X-TTS-Voice-Id"] == "en-IN-NeerjaNeural"
+        assert "Fallback used after 'elevenlabs' unavailable." in headers["X-TTS-Warning"]
+
+    asyncio.run(_run())
+    assert [v[0] for v in attempted_voices] == [
+        "en-IN-NeerjaExpressiveNeural",
+        "en-IN-NeerjaNeural",
+    ]
+
+
+def test_groq_orpheus_voices_and_terms_cache(monkeypatch):
+    """GroqOrpheusTTSService uses distinct voices per role & caches model_terms_required cleanly."""
+    import asyncio
+    from fastapi import HTTPException
+    from backend.app.services import tts_service as tts_mod
+    from backend.app.services.tts_service import GroqOrpheusTTSService
+
+    orpheus = GroqOrpheusTTSService(api_key="gsk_mock")
+    assert orpheus.resolve_voice("STUDENT") == ("troy", "[cheerful]")
+    assert orpheus.resolve_voice("TEACHER") == ("hannah", "[warmly]")
+    assert orpheus.resolve_voice("PROFESSOR") == ("daniel", "[firmly]")
+
+    posted = []
+
+    class _FakeResp:
+        def __init__(self, status_code, content=b"", text=""):
+            self.status_code = status_code
+            self.content = content
+            self.text = text
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            return None
+        async def post(self, url, headers=None, json=None):
+            posted.append(json)
+            return _FakeResp(200, content=b"RIFFMOCKWAV")
+
+    monkeypatch.setattr(tts_mod.httpx, "AsyncClient", _FakeClient)
+
+    async def _ok_run():
+        chunks_it, hdrs = await orpheus.prepare_stream("Wait — hold on!", character="STUDENT", language="en-IN")
+        data = b"".join([c async for c in chunks_it])
+        assert data == b"RIFFMOCKWAV"
+        assert hdrs["X-TTS-Provider"] == "groq-orpheus"
+        assert hdrs["X-TTS-Media-Type"] == "audio/wav"
+
+    asyncio.run(_ok_run())
+    assert posted[0]["voice"] == "troy"
+    assert posted[0]["input"] == "[cheerful] Wait, hold on!"
+
+    # When model_terms_required hits, _terms_blocked flips True so next call short-circuits cleanly
+    class _TermsClient(_FakeClient):
+        async def post(self, url, headers=None, json=None):
+            return _FakeResp(400, text='{"error":{"code":"model_terms_required"}}')
+
+    monkeypatch.setattr(tts_mod.httpx, "AsyncClient", _TermsClient)
+    with pytest.raises(HTTPException) as exc1:
+        asyncio.run(orpheus.prepare_stream("Hello", character="STUDENT", language="en-IN"))
+    assert exc1.value.status_code == 502
+    assert orpheus._terms_blocked is True
+
+    with pytest.raises(HTTPException) as exc2:
+        asyncio.run(orpheus.prepare_stream("Hello again", character="STUDENT", language="en-IN"))
+    assert exc2.value.status_code == 503
