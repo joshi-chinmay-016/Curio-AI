@@ -113,7 +113,7 @@ export const CharacterStage = memo(function CharacterStage({
     >
       {/* 1. Stage Card Container */}
       <div
-        className={`relative w-full h-[380px] md:h-[420px] rounded-3xl bg-gradient-to-b ${ambientBg} bg-[#0A1A2F]/95 border ${ringBorder} flex flex-col items-center justify-between p-4 overflow-hidden transition-all duration-700 backdrop-blur-md`}
+        className={`relative w-full h-[360px] md:h-[400px] rounded-3xl bg-gradient-to-b ${ambientBg} bg-[#0A1A2F]/95 border ${ringBorder} flex flex-col items-center justify-between p-4 overflow-hidden transition-all duration-700 backdrop-blur-md`}
       >
         {/* Subtle radial floor spotlight under character feet */}
         <div className="absolute bottom-6 w-[260px] h-[36px] rounded-full bg-black/40 blur-md pointer-events-none" />

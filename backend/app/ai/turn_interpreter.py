@@ -9,6 +9,7 @@ from typing import Optional
 
 from backend.app.ai.prompts.interpreter_prompts import build_turn_interpretation_prompt
 from backend.app.ai.providers.base import BaseAIProvider
+from backend.app.ai.providers.errors import AllLLMProvidersFailedError, NonRetryableLLMError
 from backend.app.ai.schemas import (
     AIContext,
     CurrentQuestion,
@@ -73,6 +74,8 @@ class TurnInterpreter:
             )
             # Post-validate and sanitize
             return self._sanitize_interpretation(interpretation, raw_msg, active_mode)
+        except (AllLLMProvidersFailedError, NonRetryableLLMError):
+            raise
         except Exception as e:
             logger.warning(
                 "TurnInterpreter structured generation failed (%s: %s); applying safe fallback.",

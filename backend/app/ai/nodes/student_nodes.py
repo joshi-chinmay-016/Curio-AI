@@ -292,8 +292,15 @@ def evaluation_node(state: Dict[str, Any]) -> Dict[str, Any]:
         is_teacher_mode = context.current_mode == Mode.TEACHER or (
             hasattr(context.current_mode, "value") and context.current_mode.value == "TEACHER"
         )
+        from backend.app.ai.languages import detect_text_language
+        msg_script_lang = detect_text_language(latest_user_msg)
+        sess_lang = (getattr(context, "language", "auto") or "auto").strip().lower()
+        is_multilingual_turn = (msg_script_lang is not None) or (sess_lang not in ("", "auto", "en", "en-in"))
+        # Monolingual English embeddings (all-MiniLM-L6-v2) cannot score non-English relevance reliably;
+        # always let the multilingual LLM evaluator assess non-English explanations instead of rejecting them.
         is_irrel = (
-            assessment.relevance_level in (RelevanceLevel.IRRELEVANT, RelevanceLevel.UNCERTAIN)
+            not is_multilingual_turn
+            and assessment.relevance_level in (RelevanceLevel.IRRELEVANT, RelevanceLevel.UNCERTAIN)
             and not (is_teacher_mode and interpretation.is_answer_attempt)
         )
         misc_list = [m.description for m in assessment.misconceptions]
@@ -607,10 +614,17 @@ def response_node(state: Dict[str, Any]) -> Dict[str, Any]:
         is_limit_fallback = "Maximum Teacher attempts" in (decision.reason or "")
 
         if restored_q:
-            if is_limit_fallback:
-                content = f"Let's pause on that specific detail for now and return to our original question at a simpler level:\n\n{restored_q.content}"
+            from backend.app.ai.languages import is_voice_context
+            if is_voice_context(context):
+                if is_limit_fallback:
+                    content = f"Let's pause there for now and step back to our earlier question:\n\n{restored_q.content}"
+                else:
+                    content = f"Nice work, you nailed that part! Let's hand it back to Leo where we left off:\n\n{restored_q.content}"
             else:
-                content = f"Spot on! You understood this part perfectly. We're toggling back to Student Mode so you can continue teaching me. Great job! Now let's return to our original question:\n\n{restored_q.content}"
+                if is_limit_fallback:
+                    content = f"Let's pause on that specific detail for now and return to our original question at a simpler level:\n\n{restored_q.content}"
+                else:
+                    content = f"Spot on! You understood this part perfectly. We're toggling back to Student Mode so you can continue teaching me. Great job! Now let's return to our original question:\n\n{restored_q.content}"
         else:
             if spec:
                 generator = QuestionGenerator(provider)
@@ -694,11 +708,22 @@ def response_node(state: Dict[str, Any]) -> Dict[str, Any]:
 
         content = selection_res.selected_candidate.question_text
 
-        # If learner response was irrelevant / off-topic, prefix with gentle redirection (Section 49)
-        if assessment and assessment.relevance_level in (RelevanceLevel.IRRELEVANT, RelevanceLevel.UNCERTAIN):
+        # If learner response was irrelevant / off-topic (and turn is English), prefix with gentle redirection (Section 49)
+        from backend.app.ai.languages import detect_text_language
+        latest_u_msg = next(
+            (m.content for m in reversed(context.history) if getattr(m, "role", None) == Role.USER or getattr(m, "sender", "").upper() == "USER"),
+            "",
+        )
+        sess_lang_resp = (getattr(context, "language", "auto") or "auto").strip().lower()
+        is_multilingual_resp = (
+            detect_text_language(latest_u_msg) is not None
+            or detect_text_language(content) is not None
+            or sess_lang_resp not in ("", "auto", "en", "en-in")
+        )
+        if not is_multilingual_resp and assessment and assessment.relevance_level in (RelevanceLevel.IRRELEVANT, RelevanceLevel.UNCERTAIN):
             clean_term = (spec.target_concept if spec else (context.active_concept or context.topic)).replace("_", " ")
             content = f"That doesn't address the question yet. Let's focus on {clean_term}.\n\n{content}"
-        elif interpretation.intent == TurnIntent.CLARIFICATION_REQUEST:
+        elif not is_multilingual_resp and interpretation.intent == TurnIntent.CLARIFICATION_REQUEST:
             clean_term = spec.target_concept.replace("_", " ")
             content = f"By that, I'm referring to the core mechanism of {clean_term}.\n\n{content}"
 

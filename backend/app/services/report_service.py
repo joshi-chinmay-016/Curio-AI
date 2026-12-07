@@ -1,9 +1,10 @@
 """
-Service layer for learning session reports, versioning, and evaluations (Phase 3G & Phase 4.4).
+Service layer for learning session reports, versioning, evaluations, and PDF exports.
 """
 from datetime import datetime, timezone
 import math
-from typing import Optional
+import re
+from typing import Optional, Tuple
 from uuid import UUID
 from sqlalchemy.orm import Session as SQLAlchemySession
 
@@ -27,7 +28,10 @@ from backend.app.schemas.report import (
     SessionReportHistoryListResponse,
     SessionReportResponse,
     SessionReportVersionResponse,
+    UserReportItem,
+    UserReportListResponse,
 )
+from backend.app.services.pdf_service import generate_gap_report_pdf
 
 
 class ReportService:
@@ -50,13 +54,22 @@ class ReportService:
         self, db: SQLAlchemySession, session_id: UUID, user_id: Optional[UUID] = None
     ) -> Optional[SessionReportResponse]:
         """Retrieve latest/current report for a session with ownership verification."""
+        session_topic = None
         if user_id:
             session = self.session_repo.get_by_id_and_user(db, session_id, user_id)
             if not session:
                 return None
+            session_topic = session.topic
+        else:
+            session = self.session_repo.get(db, session_id)
+            if session:
+                session_topic = session.topic
+
         db_report = self.report_repo.get_by_session_id(db, session_id)
         if db_report:
-            return SessionReportResponse.model_validate(db_report)
+            resp = SessionReportResponse.model_validate(db_report)
+            resp.session_topic = session_topic
+            return resp
         return None
 
     def get_report_version(
@@ -105,6 +118,106 @@ class ReportService:
             page_size=page_size,
             pages=pages,
         )
+
+    def list_user_reports(
+        self,
+        db: SQLAlchemySession,
+        user_id: UUID,
+        page: int = 1,
+        page_size: int = 20,
+    ) -> UserReportListResponse:
+        """
+        Retrieves all Gap Reports for the authenticated user across their sessions.
+        Uses joined loading to prevent N+1 queries.
+        """
+        page = max(1, page)
+        page_size = min(max(1, page_size), 100)
+
+        items_with_session, total = self.report_repo.list_by_user_paginated(
+            db, user_id=user_id, page=page, page_size=page_size
+        )
+        pages = math.ceil(total / page_size) if total > 0 else 0
+
+        user_report_items: list[UserReportItem] = []
+        for rep, sess in items_with_session:
+            high_gaps = rep.high_priority_learning_gaps or []
+            med_gaps = rep.medium_priority_learning_gaps or []
+            low_gaps = rep.low_priority_learning_gaps or []
+            total_gaps = len(high_gaps) + len(med_gaps) + len(low_gaps)
+            total_misc = len(rep.misconceptions_detected or [])
+
+            user_report_items.append(
+                UserReportItem(
+                    id=str(rep.session_id),
+                    session_id=rep.session_id,
+                    title=f"Gap Report: {sess.topic}",
+                    topic=sess.topic,
+                    version_number=rep.version_number,
+                    understanding_score=rep.understanding_score,
+                    mastery_level=rep.mastery_level,
+                    gaps_count=total_gaps,
+                    misconceptions_count=total_misc,
+                    status=sess.status,
+                    created_at=rep.created_at,
+                )
+            )
+
+        return UserReportListResponse(
+            items=user_report_items,
+            total=total,
+            page=page,
+            page_size=page_size,
+            pages=pages,
+        )
+
+    def generate_report_pdf(
+        self,
+        db: SQLAlchemySession,
+        session_id: UUID,
+        user_id: UUID,
+    ) -> Tuple[bytes, str]:
+        """
+        Generates PDF bytes for an owned session's existing Gap Report without regenerating it.
+        Returns (pdf_bytes, filename).
+        """
+        record = self.report_repo.get_by_session_and_user(db, session_id, user_id)
+        if not record:
+            return b"", ""
+
+        db_report, db_session = record
+
+        # Safe slug filename
+        topic_slug = re.sub(r"[^a-zA-Z0-9_-]", "-", db_session.topic.lower()).strip("-")
+        if not topic_slug:
+            topic_slug = "concept"
+        date_str = db_report.created_at.strftime("%Y%m%d") if db_report.created_at else datetime.now().strftime("%Y%m%d")
+        filename = f"curio-gap-report-{topic_slug}-{date_str}.pdf"
+
+        report_dict = {
+            "session_id": str(db_report.session_id),
+            "version_number": db_report.version_number,
+            "understanding_score": db_report.understanding_score,
+            "mastery_level": db_report.mastery_level,
+            "strengths": db_report.strengths or [],
+            "high_priority_learning_gaps": db_report.high_priority_learning_gaps or [],
+            "medium_priority_learning_gaps": db_report.medium_priority_learning_gaps or [],
+            "low_priority_learning_gaps": db_report.low_priority_learning_gaps or [],
+            "misconceptions_detected": db_report.misconceptions_detected or [],
+            "concepts_mastered": db_report.concepts_mastered or [],
+            "personalized_roadmap": db_report.personalized_roadmap or [],
+            "recommended_exercises": db_report.recommended_exercises or [],
+            "concept_assessments": db_report.concept_assessments or [],
+            "created_at": db_report.created_at,
+        }
+
+        # Render PDF (pure CPU operation outside database locks)
+        pdf_bytes = generate_gap_report_pdf(
+            report_dict=report_dict,
+            topic_name=db_session.topic,
+            session_id=str(db_session.id),
+        )
+
+        return pdf_bytes, filename
 
     def _build_report_data(
         self,
@@ -236,7 +349,11 @@ class ReportService:
         if not force_recompute:
             existing = self.report_repo.get_by_session_id(db, session_id)
             if existing:
-                return SessionReportResponse.model_validate(existing)
+                resp = SessionReportResponse.model_validate(existing)
+                session = self.session_repo.get(db, session_id)
+                if session:
+                    resp.session_topic = session.topic
+                return resp
 
         # 2. Acquire lock on parent session for atomic version allocation
         locked_session = (
@@ -252,7 +369,9 @@ class ReportService:
         if not force_recompute:
             existing = self.report_repo.get_by_session_id(db, session_id)
             if existing:
-                return SessionReportResponse.model_validate(existing)
+                resp = SessionReportResponse.model_validate(existing)
+                resp.session_topic = locked_session.topic
+                return resp
 
         # 3. Determine next version number
         max_version = self.version_repo.get_max_version_number(db, session_id)
@@ -272,7 +391,7 @@ class ReportService:
             # Flush to get version ID
             db.flush()
 
-            # 5. Create evidence snapshot with version reference
+            # 6. Create evidence snapshot with version reference
             evidence_json = evidence.model_dump(mode="json")
             snapshot = ReportEvidenceSnapshot(
                 report_version_id=version_obj.id,
@@ -281,7 +400,7 @@ class ReportService:
             )
             self.evidence_snapshot_repo.create(db, snapshot, commit=False)
 
-            # 6. Update current/latest SessionReport cache
+            # 7. Update current/latest SessionReport cache
             db_report = SessionReport(
                 session_id=session_id,
                 version_number=next_version,
@@ -291,15 +410,17 @@ class ReportService:
                 db, db_report, commit=False
             )
 
-            # 7. Complete session
+            # 8. Complete session
             locked_session.status = "COMPLETED"
             if not locked_session.ended_at:
                 locked_session.ended_at = datetime.now(timezone.utc)
 
-            # 8. Single atomic commit
+            # 9. Single atomic commit
             db.commit()
             db.refresh(persisted_report)
-            return SessionReportResponse.model_validate(persisted_report)
+            resp = SessionReportResponse.model_validate(persisted_report)
+            resp.session_topic = locked_session.topic
+            return resp
         except Exception:
             db.rollback()
             raise
@@ -308,31 +429,18 @@ class ReportService:
         self,
         db: SQLAlchemySession,
         session_id: UUID,
-        user_id: UUID,
+        user_id: Optional[UUID] = None,
     ) -> Optional[SessionReportResponse]:
         """
-        Explicitly regenerates the report for a session:
-        1. Verifies user ownership.
-        2. Validates session has meaningful interaction history (raises ValueError if empty).
-        3. Locks session row with FOR UPDATE.
-        4. Invokes CurioEngine to evaluate and generate new report.
-        5. Allocates next sequential version number N+1.
-        6. Persists immutable version N+1 to session_report_versions.
-        7. Updates session_reports latest cache.
-        8. Commits atomically.
+        Explicitly triggers regeneration of a report, creating an immutable version N+1.
+        Validates interaction history exists before generating.
         """
-        # 1. Ownership check
-        session = self.session_repo.get_by_id_and_user(db, session_id, user_id)
-        if not session:
-            return None
+        if user_id:
+            session = self.session_repo.get_by_id_and_user(db, session_id, user_id)
+            if not session:
+                return None
 
-        # 2. Check for meaningful interaction history
-        history_msgs = session.messages or []
-        user_messages = [m for m in history_msgs if m.sender.upper() == "USER"]
-        if not user_messages:
-            raise ValueError("Cannot generate report for session with no interaction history")
-
-        # 3. Lock session row
+        # Lock session for update
         locked_session = (
             db.query(Session)
             .filter(Session.id == session_id)
@@ -342,15 +450,19 @@ class ReportService:
         if not locked_session:
             return None
 
-        # 4. Determine next version number
+        # Validate minimum interaction
+        user_msgs = [m for m in (locked_session.messages or []) if m.sender.upper() == "USER"]
+        if not user_msgs:
+            raise ValueError("Cannot generate report: No learner interaction recorded in session.")
+
         max_version = self.version_repo.get_max_version_number(db, session_id)
         next_version = (max_version or 0) + 1
 
         try:
-            # 5. Build evidence (used for both snapshot and AI generation)
+            # 5. Build report data
             report_data, evidence = self._build_report_data(db, locked_session, user_id)
 
-            # 6. Create version object first (to get ID)
+            # 6. Append immutable SessionReportVersion row
             version_obj = SessionReportVersion(
                 session_id=session_id,
                 version_number=next_version,
@@ -387,7 +499,9 @@ class ReportService:
             # 10. Single atomic commit
             db.commit()
             db.refresh(persisted_report)
-            return SessionReportResponse.model_validate(persisted_report)
+            resp = SessionReportResponse.model_validate(persisted_report)
+            resp.session_topic = locked_session.topic
+            return resp
         except Exception:
             db.rollback()
             raise

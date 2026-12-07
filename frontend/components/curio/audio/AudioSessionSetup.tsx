@@ -110,6 +110,8 @@ export function AudioSessionSetup({
       documentName: sourceType === "DOCUMENT" ? selectedDoc?.filename : undefined,
       difficultyOrder: selectedMode === "PROFESSOR" ? difficultyOrder : undefined,
       maxConsecutiveUnanswered: 3,
+      language: "auto",
+      codeSwitching: true,
     });
   };
 

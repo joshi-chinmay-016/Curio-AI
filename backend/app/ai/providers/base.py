@@ -1,5 +1,5 @@
 from abc import ABC, abstractmethod
-from typing import Type, TypeVar
+from typing import Optional, Type, TypeVar
 from pydantic import BaseModel
 
 T = TypeVar("T", bound=BaseModel)
@@ -8,8 +8,13 @@ T = TypeVar("T", bound=BaseModel)
 class BaseAIProvider(ABC):
     """
     Minimal AI provider abstraction.
-    Decouples Curio AI logic from specific LLM providers (Groq, Gemini, OpenAI, Mock).
+    Decouples Curio AI logic from specific LLM providers (Groq, Ollama, Gemini, OpenAI, Mock).
     """
+
+    provider_name: str = "base"
+    last_provider_used: Optional[str] = None
+    last_fallback_used: bool = False
+    last_fallback_reason: Optional[str] = None
 
     @abstractmethod
     def generate_structured(self, prompt: str, response_model: Type[T]) -> T:

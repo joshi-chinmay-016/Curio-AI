@@ -3,6 +3,7 @@ Prompts for TurnEvaluation in Curio AI (Phase 1).
 Instructs the evaluator model to evaluate the learner's explanation for the current turn.
 """
 from backend.app.ai.schemas import AIContext
+from backend.app.ai.languages import build_evaluator_language_instruction
 
 
 def build_turn_evaluation_prompt(context: AIContext) -> str:
@@ -15,12 +16,18 @@ def build_turn_evaluation_prompt(context: AIContext) -> str:
     )
     user_message = context.history[-1].content if context.history else ""
     current_q = context.current_question.content if context.current_question else "None (Initial Turn)"
+    language_policy = build_evaluator_language_instruction(
+        getattr(context, "language", "en-IN"),
+        bool(getattr(context, "code_switching", False)),
+    )
 
     return f"""You are an expert pedagogical evaluator assessing a learner's explanation.
 Topic: {context.topic}
 Active Concept: {context.active_concept or context.topic}
 Current Question asked by AI: {current_q}
 Current Difficulty Level: {context.difficulty}
+
+{language_policy}
 
 Recent Conversation History:
 {history_str}

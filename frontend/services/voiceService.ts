@@ -7,7 +7,8 @@ import { TranscriptionResult } from "@/types/voice";
  */
 export async function transcribeAudio(
   audioBlob: Blob,
-  filename: string = "recording.webm"
+  filename: string = "recording.webm",
+  language?: string
 ): Promise<TranscriptionResult> {
   if (!audioBlob || audioBlob.size === 0) {
     throw new Error("Recording is empty (0 bytes). Please try speaking again.");
@@ -15,12 +16,23 @@ export async function transcribeAudio(
 
   const formData = new FormData();
   formData.append("file", audioBlob, filename);
+  if (language) {
+    formData.append("language", language);
+  }
 
-  // apiClient automatically attaches Authorization header and delegates boundary creation to the browser
-  return await apiClient<TranscriptionResult>("/voice/transcribe", {
-    method: "POST",
-    body: formData,
-  });
+  // apiClient automatically attaches Authorization header and delegates boundary creation to the browser.
+  // Bound STT latency with a 12s timeout so stalled requests fail cleanly and fall back to browser transcript.
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timeoutId = controller ? setTimeout(() => controller.abort(), 12000) : null;
+  try {
+    return await apiClient<TranscriptionResult>("/voice/transcribe", {
+      method: "POST",
+      body: formData,
+      signal: controller?.signal,
+    });
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
+  }
 }
 
 /**

@@ -22,6 +22,7 @@ from backend.app.schemas.common import (
     LearningStrategy,
 )
 from backend.app.ai.providers.base import BaseAIProvider
+from backend.app.ai.providers.factory import create_llm_provider
 from backend.app.ai.providers.groq_provider import GroqLLMProvider
 from backend.app.ai.engine import CurioEngine
 from backend.app.ai.schemas import (
@@ -64,7 +65,7 @@ class ChatService:
         self.turn_assessment_repo = turn_assessment_repo or TurnAssessmentRepository()
         self.teacher_intervention_repo = teacher_intervention_repo or TeacherInterventionRepository()
         self.concept_progress_repo = concept_progress_repo or ConceptProgressRepository()
-        self.ai_provider = ai_provider or GroqLLMProvider()
+        self.ai_provider = ai_provider or create_llm_provider()
         # Canonical AI Engine: ensure configured provider is passed if engine is not supplied
         self.ai_engine = ai_engine or CurioEngine(provider=self.ai_provider)
         # Retrieval service for RAG
@@ -316,12 +317,20 @@ class ChatService:
         # Only retain document_id if ownership is verified
         authorized_doc_id = session_doc_id if (doc_rec is not None) else None
 
+        raw_lang = getattr(db_session.state, "language", "en-IN") if db_session and db_session.state else "en-IN"
+        raw_cs = getattr(db_session.state, "code_switching", False) if db_session and db_session.state else False
+        from backend.app.ai.languages import normalize_session_language
+        session_language = normalize_session_language(raw_lang if isinstance(raw_lang, str) else "en-IN")
+        session_code_switching = bool(raw_cs) if isinstance(raw_cs, bool) else False
+
         session_info = SessionInfo(
             session_id=str(session_id),
             topic=db_session.topic,
             source_mode=source_mode if authorized_doc_id else (SourceMode.GENERAL if source_mode == SourceMode.DOCUMENT else source_mode),
             document_id=authorized_doc_id,
             document_version=session_doc_ver,
+            language=session_language,
+            code_switching=session_code_switching,
         )
 
         # Convert LearningMode to AI Mode explicitly
@@ -515,7 +524,7 @@ class ChatService:
         current_state = SessionState(
             session_id=str(session_id),
             current_mode=current_mode,
-            difficulty=getattr(db_session.state, "difficulty", 1) if db_session and db_session.state else 1,
+            current_difficulty=getattr(db_session.state, "difficulty", 1) if db_session and db_session.state else 1,
             understanding_confidence=getattr(db_session.state, "confidence", 0.0) if db_session and db_session.state else 0.0,
             active_concept=getattr(db_session.state, "active_concept", "") if db_session and db_session.state else "",
             current_question=current_question_obj,
@@ -595,6 +604,17 @@ class ChatService:
             )
         )
         context = self._build_ai_context(db, session_id, db_session, ai_history=ai_history, db_history=db_history)
+
+        from backend.app.ai.languages import normalize_session_language, detect_text_language
+        msg_lang = getattr(message_in, "language", None)
+        script_lang = detect_text_language(message_in.content)
+        if script_lang:
+            context.session.language = script_lang
+        elif isinstance(msg_lang, str) and msg_lang.strip():
+            context.session.language = normalize_session_language(msg_lang)
+        msg_cs = getattr(message_in, "code_switching", None)
+        if isinstance(msg_cs, bool):
+            context.session.code_switching = msg_cs
 
         # 2b. Retrieve document context for RAG (if session is document-backed)
         source_context = self._retrieve_source_context(
@@ -891,6 +911,8 @@ class ChatService:
                 teacher_intervention_data=new_ti_data,
                 teacher_attempt_count=new_teacher_attempts,
                 teacher_intervention=new_teacher_intervention,
+                language=context.session.language,
+                code_switching=context.session.code_switching,
             )
 
             # Update session state (commit=False)
@@ -940,6 +962,7 @@ class ChatService:
                 active_concept=decision.active_concept,
                 should_offer_termination=decision.should_offer_termination,
                 should_restore_interrupted_question=decision.should_restore_interrupted_question,
+                detected_language=detect_text_language(response.content) or context.session.language,
             ),
         )
 

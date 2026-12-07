@@ -575,12 +575,18 @@ def test_question_hydration_missing_question_ids():
 
 
 def test_chat_service_default_initialization_injects_groq_provider():
-    """Verify ChatService() without arguments initializes CurioEngine with GroqLLMProvider."""
+    """Verify ChatService() without arguments initializes CurioEngine with configured Groq + Ollama fallback stack."""
+    from backend.app.ai.providers.fallback_provider import FallbackLLMProvider
+    from backend.app.ai.providers.ollama_provider import OllamaLLMProvider
+
     service = ChatService()
-    assert isinstance(service.ai_provider, GroqLLMProvider)
     assert isinstance(service.ai_engine, CurioEngine)
     assert service.ai_engine.provider is service.ai_provider
-    assert isinstance(service.ai_engine.provider, GroqLLMProvider)
+    if isinstance(service.ai_provider, FallbackLLMProvider):
+        assert isinstance(service.ai_provider.primary, GroqLLMProvider)
+        assert isinstance(service.ai_provider.fallback, OllamaLLMProvider)
+    else:
+        assert isinstance(service.ai_provider, GroqLLMProvider)
 
 
 def test_chat_service_explicit_engine_preserved():

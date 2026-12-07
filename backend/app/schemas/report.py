@@ -28,6 +28,7 @@ class SessionReportResponse(BaseModel):
     unresolved_misconceptions: List[str] = Field(default_factory=list)
     session_evaluation: Optional[Dict[str, Any]] = None
     created_at: datetime
+    session_topic: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -62,6 +63,32 @@ class SessionReportVersionResponse(BaseModel):
 
 class SessionReportHistoryListResponse(BaseModel):
     items: List[SessionReportVersionResponse]
+    total: int
+    page: int = Field(ge=1)
+    page_size: int = Field(ge=1)
+    pages: int
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class UserReportItem(BaseModel):
+    id: str
+    session_id: UUID
+    title: str
+    topic: str
+    version_number: int
+    understanding_score: float
+    mastery_level: MasteryLevel
+    gaps_count: int
+    misconceptions_count: int
+    status: str
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class UserReportListResponse(BaseModel):
+    items: List[UserReportItem]
     total: int
     page: int = Field(ge=1)
     page_size: int = Field(ge=1)

@@ -121,6 +121,12 @@ def build_teacher_prompt(
     prompt_context: Optional[Any] = None,
 ) -> str:
     """Construct the prompt for Teacher Mode response generation with structured assessment evidence."""
+    from backend.app.ai.languages import (
+        build_response_language_instruction,
+        build_voice_persona_style,
+        is_voice_context,
+    )
+
     history_str = _format_recent_history(context)
     user_message = context.history[-1].content if context.history else ""
 
@@ -130,6 +136,11 @@ def build_teacher_prompt(
     int_q_text = f'Interrupted Original Question: "{interrupted_question}"' if interrupted_question else ""
     misc_text = f"Learner Misconceptions: {', '.join(misconceptions)}" if misconceptions else ""
     structured_assessment_section = _build_structured_assessment_section(context, assessment, prompt_context)
+    lang_section = build_response_language_instruction(
+        getattr(context, "language", "en-IN"),
+        bool(getattr(context, "code_switching", False)),
+    )
+    voice_section = build_voice_persona_style("TEACHER") if is_voice_context(context) else ""
 
     return f"""{TEACHER_PERSONA_GUIDELINES}
 Topic: '{context.topic}'
@@ -139,6 +150,7 @@ Intervention Attempt: {attempt_count} of 3
 {int_q_text}
 {misc_text}
 {analogy_line}
+{lang_section}
 {structured_assessment_section}
 Recent Conversation:
 {history_str}
@@ -152,5 +164,5 @@ Pedagogical Objective:
 Remember:
 1. Explain ONLY the gap ('{gap}').
 2. End with exactly ONE verification question testing this exact gap.
-3. No broad lectures. Output only the teacher response.
+3. No broad lectures. Output only the teacher response.{voice_section}{lang_section}
 """
