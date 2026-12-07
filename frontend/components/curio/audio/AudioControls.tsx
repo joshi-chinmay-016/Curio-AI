@@ -17,6 +17,7 @@ import {
   Play,
 } from "lucide-react";
 import { AudioPipelineState } from "@/types/audioLearning";
+import { TTSProviderType } from "@/types/speech";
 import {
   transcribeAudio,
   isVoiceRecordingSupported,
@@ -37,7 +38,7 @@ export interface AudioControlsProps {
   onRequestTeacherHelp?: () => void;
   onInterruptSpeech?: () => void;
   pipelineState?: AudioPipelineState;
-  ttsProvider?: "elevenlabs" | "browser" | null;
+  ttsProvider?: TTSProviderType | null;
   audioError?: string | null;
   isBusyProcessing?: boolean;
   isGeneratingSpeech?: boolean;
@@ -53,6 +54,8 @@ export interface AudioControlsProps {
   onTranscribingStateChange?: (isTranscribing: boolean) => void;
   onLiveTranscriptChange?: (transcript: string) => void;
   onErrorStateChange?: (errorMsg: string | null) => void;
+  onVolumeLevelChange?: (volumeLevel: number) => void;
+  studioTheme?: "default" | "cinema";
 }
 
 const STATE_BADGE_MAP: Record<
@@ -101,19 +104,19 @@ const ROLE_CONTEXT_META: Record<
   { label: string; dotClass: string; badgeClass: string }
 > = {
   STUDENT: {
-    label: "Leo · Curious Peer",
+    label: "Leo · GenZ Peer",
     dotClass: "bg-cobalt",
     badgeClass:
       "bg-cobalt/10 dark:bg-cobalt/20 text-cobalt dark:text-sky-300 border-cobalt/30",
   },
   TEACHER: {
-    label: "Ms. Clara · Teacher Mentor",
+    label: "Ms. Clara · Lady Teacher",
     dotClass: "bg-gap-orange animate-pulse",
     badgeClass:
       "bg-gap-orange/15 text-gap-orange border-gap-orange/35",
   },
   PROFESSOR: {
-    label: "Prof. Sterling · AI Interviewer",
+    label: "Prof. Sterling · Strict Interviewer",
     dotClass: "bg-navy dark:bg-sky-400",
     badgeClass:
       "bg-navy/10 dark:bg-slate-800/80 text-navy dark:text-sky-200 border-navy/25 dark:border-slate-700",
@@ -142,6 +145,8 @@ export function AudioControls({
   onTranscribingStateChange,
   onLiveTranscriptChange,
   onErrorStateChange,
+  onVolumeLevelChange,
+  studioTheme = "default",
 }: AudioControlsProps) {
   const [isRecording, setIsRecording] = useState(false);
   const [isTranscribing, setIsTranscribing] = useState(false);
@@ -179,6 +184,8 @@ export function AudioControls({
   const hasFinalSpeechChunkRef = useRef<boolean>(false);
   const lastSpeechActivityLenRef = useRef<number>(0);
   const hasMicPermissionRef = useRef<boolean>(false);
+  const onVolumeLevelChangeRef = useRef(onVolumeLevelChange);
+  onVolumeLevelChangeRef.current = onVolumeLevelChange;
 
   useEffect(() => {
     isRecordingRef.current = isRecording;
@@ -308,6 +315,8 @@ export function AudioControls({
       onRecordingStateChange?.(false);
       setSpeechDetected(false);
       setSilenceCountdown(null);
+      setVolumeLevel(0);
+      onVolumeLevelChangeRef.current?.(0);
 
       const recorder = mediaRecorderRef.current;
       if (recorder && recorder.state === "recording") {
@@ -507,7 +516,9 @@ export function AudioControls({
               sum += dataArray[i];
             }
             const avg = sum / Math.max(1, vocalBinEnd - 1);
-            setVolumeLevel(Math.min(100, Math.round(avg * 2.6)));
+            const nextVol = Math.min(100, Math.round(avg * 2.6));
+            setVolumeLevel(nextVol);
+            onVolumeLevelChangeRef.current?.(nextVol);
 
             const tick = vadEngineRef.current.processFrame(
               avg,
@@ -809,6 +820,8 @@ export function AudioControls({
     onRecordingStateChange?.(false);
     setSpeechDetected(false);
     setSilenceCountdown(null);
+    setVolumeLevel(0);
+    onVolumeLevelChangeRef.current?.(0);
     isStoppingRef.current = false;
   }, [cleanupResources, onRecordingStateChange, updateLiveTranscript]);
 
@@ -861,12 +874,35 @@ export function AudioControls({
   const roleMeta = ROLE_CONTEXT_META[resolvedRole];
   const displayedError = permissionError || recognitionError || audioError;
   const isLocked = disabled || isTranscribing;
+  const isCinema = studioTheme === "cinema";
+
+  const cinemaStateBadgeClass: Record<AudioPipelineState, string> = {
+    IDLE: "bg-white/[0.06] text-slate-200 border-white/15 backdrop-blur-md",
+    LISTENING: "bg-emerald-500/15 text-emerald-200 border-emerald-400/40 backdrop-blur-md",
+    PROCESSING: "bg-[#3A63FF]/20 text-sky-200 border-[#3A63FF]/45 backdrop-blur-md",
+    GENERATING: "bg-indigo-500/20 text-indigo-200 border-indigo-400/40 backdrop-blur-md",
+    SPEAKING: "bg-emerald-500/15 text-emerald-200 border-emerald-400/45 backdrop-blur-md",
+    INTERRUPTED: "bg-[#FF6B1A]/20 text-amber-200 border-[#FF6B1A]/45 backdrop-blur-md",
+    ERROR: "bg-rose-500/20 text-rose-200 border-rose-400/45 backdrop-blur-md",
+  };
+
+  const cinemaRoleBadgeClass: Record<"STUDENT" | "TEACHER" | "PROFESSOR", string> = {
+    STUDENT: "bg-[#3A63FF]/15 text-sky-200 border-[#3A63FF]/40 backdrop-blur-md",
+    TEACHER: "bg-[#FF6B1A]/15 text-amber-200 border-[#FF6B1A]/40 backdrop-blur-md",
+    PROFESSOR: "bg-slate-400/15 text-amber-100 border-amber-300/30 backdrop-blur-md",
+  };
 
   return (
     <div className="w-full max-w-xl flex flex-col items-center gap-3 px-4 select-none">
       {/* Unified Error Banner with Retry */}
       {displayedError && (
-        <div className="w-full p-3 bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 rounded-[8px] text-rose-800 dark:text-rose-200 text-xs font-mono flex items-center justify-between gap-2">
+        <div
+          className={`w-full p-3 rounded-[10px] text-xs font-mono flex items-center justify-between gap-2 ${
+            isCinema
+              ? "bg-rose-950/60 border border-rose-500/40 text-rose-200 backdrop-blur-md"
+              : "bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 text-rose-800 dark:text-rose-200"
+          }`}
+        >
           <div className="flex items-center gap-2">
             <AlertTriangle className="w-4 h-4 shrink-0" />
             <span>{displayedError}</span>
@@ -879,7 +915,11 @@ export function AudioControls({
               onErrorStateChange?.(null);
               startRecording();
             }}
-            className="inline-flex items-center gap-1 px-2 py-1 bg-white dark:bg-[#0E1A2B] border border-rose-300 dark:border-rose-700 rounded text-[10px] font-bold uppercase hover:bg-rose-100 cursor-pointer shrink-0"
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[10px] font-bold uppercase cursor-pointer shrink-0 ${
+              isCinema
+                ? "bg-white/10 border border-rose-400/40 text-rose-100 hover:bg-white/20"
+                : "bg-white dark:bg-[#0E1A2B] border border-rose-300 dark:border-rose-700 hover:bg-rose-100"
+            }`}
           >
             <RefreshCw className="w-3 h-3" />
             Retry
@@ -892,7 +932,9 @@ export function AudioControls({
         <div className="flex flex-wrap items-center gap-1.5">
           <div
             data-testid="audio-pipeline-state"
-            className={`inline-flex items-center gap-2 px-3 py-1 rounded-full border font-mono text-[11px] font-bold uppercase tracking-wider ${badgeInfo.badgeClass}`}
+            className={`inline-flex items-center gap-2 px-3 py-1 rounded-full border font-mono text-[11px] font-bold uppercase tracking-wider ${
+              isCinema ? cinemaStateBadgeClass[derivedState] : badgeInfo.badgeClass
+            }`}
           >
             <span className={`w-2 h-2 rounded-full ${badgeInfo.dotClass}`} />
             <span>{badgeInfo.label}</span>
@@ -900,34 +942,71 @@ export function AudioControls({
 
           <div
             data-testid="audio-role-context"
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border font-mono text-[10px] font-bold uppercase tracking-wide transition-colors ${roleMeta.badgeClass}`}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border font-mono text-[10px] font-bold uppercase tracking-wide transition-colors ${
+              isCinema ? cinemaRoleBadgeClass[resolvedRole] : roleMeta.badgeClass
+            }`}
           >
             <span className={`w-1.5 h-1.5 rounded-full ${roleMeta.dotClass}`} />
             <span>{roleMeta.label}</span>
           </div>
         </div>
 
-        <div className="flex items-center gap-2 text-[10px] font-mono text-navy/60 dark:text-[#829AB1]">
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-white dark:bg-[#0B1524] border border-fog dark:border-[#1E3652] rounded">
-            <Radio className={`w-3 h-3 ${isRecording ? "text-emerald-500" : "text-slate-400"}`} />
+        <div
+          className={`flex items-center gap-2 text-[10px] font-mono ${
+            isCinema ? "text-slate-300" : "text-navy/60 dark:text-[#829AB1]"
+          }`}
+        >
+          <span
+            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border ${
+              isCinema
+                ? "bg-white/[0.05] border-white/10 text-slate-300 backdrop-blur-md"
+                : "bg-white dark:bg-[#0B1524] border-fog dark:border-[#1E3652]"
+            }`}
+          >
+            <Radio className={`w-3 h-3 ${isRecording ? "text-emerald-400" : "text-slate-400"}`} />
             MIC: {isRecording ? "ACTIVE" : permissionError ? "BLOCKED" : "STANDBY"}
           </span>
 
           {ttsProvider && (
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-white dark:bg-[#0B1524] border border-fog dark:border-[#1E3652] rounded">
-              <Volume2 className="w-3 h-3 text-cobalt" />
-              VOICE: {ttsProvider === "elevenlabs" ? "ELEVENLABS" : "BROWSER"}
+            <span
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border ${
+                isCinema
+                  ? "bg-white/[0.05] border-white/10 text-slate-300 backdrop-blur-md"
+                  : "bg-white dark:bg-[#0B1524] border-fog dark:border-[#1E3652]"
+              }`}
+            >
+              <Volume2 className="w-3 h-3 text-[#3A63FF]" />
+              VOICE:{" "}
+              {ttsProvider === "groq-orpheus"
+                ? "ORPHEUS"
+                : ttsProvider === "edge-tts"
+                ? "INDIAN NEURAL"
+                : ttsProvider === "sarvam"
+                ? "SARVAM"
+                : ttsProvider === "elevenlabs"
+                ? "ELEVENLABS"
+                : "BROWSER"}
             </span>
           )}
         </div>
       </div>
 
       {/* Main Hands-Free Voice Pod */}
-      <div className="w-full bg-white dark:bg-[#0B1524] border-2 border-navy dark:border-[#2F4D73] rounded-[16px] p-5 shadow-[4px_6px_0_0_#0F2B4A] dark:shadow-[4px_6px_0_0_#040910] flex flex-col items-center gap-4">
+      <div
+        className={`w-full flex flex-col items-center gap-4 transition-all duration-500 ${
+          isCinema
+            ? "bg-gradient-to-b from-[#071222]/90 via-[#081529]/90 to-[#06101E]/95 border border-white/15 rounded-[24px] p-5 shadow-[0_24px_65px_-16px_rgba(0,0,0,0.9),0_0_45px_-18px_rgba(58,99,255,0.28)] backdrop-blur-xl text-slate-100"
+            : "bg-white dark:bg-[#0B1524] border-2 border-navy dark:border-[#2F4D73] rounded-[16px] p-5 shadow-[4px_6px_0_0_#0F2B4A] dark:shadow-[4px_6px_0_0_#040910]"
+        }`}
+      >
         {/* Top Controls: Pause Sensitivity + Barge-In Toggle */}
         <div className="w-full flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono">
           <div className="flex items-center gap-1.5 flex-wrap">
-            <span className="uppercase font-bold text-navy/50 dark:text-[#829AB1] flex items-center gap-1">
+            <span
+              className={`uppercase font-bold flex items-center gap-1 ${
+                isCinema ? "text-slate-400" : "text-navy/50 dark:text-[#829AB1]"
+              }`}
+            >
               <Clock className="w-3 h-3" />
               Pause:
             </span>
@@ -940,7 +1019,11 @@ export function AudioControls({
                   type="button"
                   onClick={() => setSilencePreset(presetKey)}
                   className={`px-2 py-0.5 rounded-[4px] border transition-colors cursor-pointer ${
-                    active
+                    isCinema
+                      ? active
+                        ? "bg-[#3A63FF] text-white border-[#3A63FF] font-bold shadow-[0_0_12px_rgba(58,99,255,0.4)]"
+                        : "bg-white/[0.05] text-slate-300 border-white/10 hover:text-white hover:bg-white/10"
+                      : active
                       ? "bg-navy dark:bg-cobalt text-white border-navy dark:border-cobalt font-bold"
                       : "bg-ice/60 dark:bg-[#101F33] text-navy/60 dark:text-[#829AB1] border-fog dark:border-[#1E3652] hover:text-navy"
                   }`}
@@ -955,7 +1038,11 @@ export function AudioControls({
             type="button"
             onClick={() => setAutoBargeIn((v) => !v)}
             className={`px-2 py-0.5 rounded-[4px] border transition-colors cursor-pointer ${
-              autoBargeIn
+              isCinema
+                ? autoBargeIn
+                  ? "bg-emerald-500/15 text-emerald-200 border-emerald-400/40 font-bold"
+                  : "bg-white/[0.05] text-slate-400 border-white/10"
+                : autoBargeIn
                 ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700 font-bold"
                 : "bg-ice/60 dark:bg-[#101F33] text-navy/50 border-fog dark:border-[#1E3652]"
             }`}
@@ -991,20 +1078,36 @@ export function AudioControls({
               }
             }}
             disabled={isLocked && !isSessionPaused}
-            className={`h-20 w-20 rounded-full flex items-center justify-center transition-all cursor-pointer shadow-[0_4px_0_0_#0F2B4A] dark:shadow-[0_4px_0_0_#040910] active:translate-y-[2px] active:shadow-none ${
-              isSessionPaused
-                ? "bg-amber-100 dark:bg-amber-950/50 text-amber-800 dark:text-amber-200 border-3 border-amber-500 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
-                : isRecording
-                ? speechDetected
-                  ? "bg-emerald-600 text-white shadow-[0_0_30px_rgba(16,185,129,0.7)] border-3 border-emerald-700 animate-pulse"
-                  : "bg-rose-600 text-white shadow-[0_0_24px_rgba(225,29,72,0.6)] border-3 border-rose-700"
-                : isTranscribing
-                ? "bg-amber-100 text-amber-700 border-3 border-amber-400"
-                : isPlayingSpeech || isGeneratingSpeech
-                ? "bg-gap-orange/15 text-gap-orange border-3 border-gap-orange hover:bg-gap-orange hover:text-white"
-                : isBusyProcessing
-                ? "bg-cobalt/10 dark:bg-cobalt/20 text-cobalt border-3 border-cobalt/40 hover:bg-cobalt/20"
-                : "bg-white dark:bg-[#101F33] text-navy dark:text-[#F0F4F8] hover:text-cobalt dark:hover:text-cobalt hover:border-cobalt border-3 border-navy dark:border-[#2F4D73] hover:bg-ice/50 dark:hover:bg-[#162B47]"
+            className={`h-20 w-20 rounded-full flex items-center justify-center transition-all cursor-pointer active:translate-y-[2px] ${
+              isCinema
+                ? isSessionPaused
+                  ? "bg-amber-500/20 text-amber-200 border-2 border-amber-400/60 shadow-[0_0_25px_rgba(245,158,11,0.3)] hover:bg-emerald-500/25 hover:border-emerald-400"
+                  : isRecording
+                  ? speechDetected
+                    ? "bg-emerald-500 text-white shadow-[0_0_34px_rgba(16,185,129,0.75)] border-2 border-emerald-300 animate-pulse"
+                    : "bg-rose-600 text-white shadow-[0_0_30px_rgba(244,63,94,0.65)] border-2 border-rose-400"
+                  : isTranscribing
+                  ? "bg-amber-500/20 text-amber-200 border-2 border-amber-400/60"
+                  : isPlayingSpeech || isGeneratingSpeech
+                  ? "bg-[#FF6B1A]/20 text-amber-200 border-2 border-[#FF6B1A]/70 shadow-[0_0_24px_rgba(255,107,26,0.35)] hover:bg-[#FF6B1A] hover:text-white"
+                  : isBusyProcessing
+                  ? "bg-[#3A63FF]/25 text-sky-200 border-2 border-[#3A63FF]/60 shadow-[0_0_22px_rgba(58,99,255,0.35)]"
+                  : "bg-[#0D1E38] text-white border-2 border-white/25 shadow-[0_8px_28px_rgba(0,0,0,0.6),0_0_24px_rgba(58,99,255,0.28)] hover:border-sky-400 hover:shadow-[0_0_32px_rgba(58,99,255,0.5)]"
+                : `shadow-[0_4px_0_0_#0F2B4A] dark:shadow-[0_4px_0_0_#040910] active:shadow-none ${
+                    isSessionPaused
+                      ? "bg-amber-100 dark:bg-amber-950/50 text-amber-800 dark:text-amber-200 border-3 border-amber-500 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+                      : isRecording
+                      ? speechDetected
+                        ? "bg-emerald-600 text-white shadow-[0_0_30px_rgba(16,185,129,0.7)] border-3 border-emerald-700 animate-pulse"
+                        : "bg-rose-600 text-white shadow-[0_0_24px_rgba(225,29,72,0.6)] border-3 border-rose-700"
+                      : isTranscribing
+                      ? "bg-amber-100 text-amber-700 border-3 border-amber-400"
+                      : isPlayingSpeech || isGeneratingSpeech
+                      ? "bg-gap-orange/15 text-gap-orange border-3 border-gap-orange hover:bg-gap-orange hover:text-white"
+                      : isBusyProcessing
+                      ? "bg-cobalt/10 dark:bg-cobalt/20 text-cobalt border-3 border-cobalt/40 hover:bg-cobalt/20"
+                      : "bg-white dark:bg-[#101F33] text-navy dark:text-[#F0F4F8] hover:text-cobalt dark:hover:text-cobalt hover:border-cobalt border-3 border-navy dark:border-[#2F4D73] hover:bg-ice/50 dark:hover:bg-[#162B47]"
+                  }`
             }`}
             title={
               isSessionPaused
@@ -1039,10 +1142,14 @@ export function AudioControls({
               type="button"
               onClick={onTogglePause}
               data-testid="audio-pause-toggle"
-              className={`h-11 px-3.5 rounded-full border-2 font-mono text-[11px] font-bold uppercase inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-                isSessionPaused
-                  ? "bg-emerald-600 text-white border-emerald-700 hover:bg-emerald-700"
-                  : "bg-ice dark:bg-[#101F33] text-navy/75 dark:text-[#C5D0DE] border-fog dark:border-[#2F4D73] hover:border-amber-500 hover:text-amber-700 dark:hover:text-amber-300"
+              className={`h-11 px-3.5 rounded-full border font-mono text-[11px] font-bold uppercase inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                isCinema
+                  ? isSessionPaused
+                    ? "bg-emerald-500 text-white border-emerald-400 hover:bg-emerald-600 shadow-[0_0_18px_rgba(16,185,129,0.4)]"
+                    : "bg-white/[0.06] text-slate-200 border-white/15 hover:border-amber-400/60 hover:text-amber-200"
+                  : isSessionPaused
+                  ? "bg-emerald-600 text-white border-emerald-700 border-2 hover:bg-emerald-700"
+                  : "bg-ice dark:bg-[#101F33] text-navy/75 dark:text-[#C5D0DE] border-2 border-fog dark:border-[#2F4D73] hover:border-amber-500 hover:text-amber-700 dark:hover:text-amber-300"
               }`}
               title={
                 isSessionPaused
@@ -1069,10 +1176,18 @@ export function AudioControls({
         <div className="text-center w-full">
           {isSessionPaused ? (
             <div className="flex flex-col items-center gap-1">
-              <span className="font-mono text-xs font-bold uppercase tracking-wider text-amber-700 dark:text-amber-300">
+              <span
+                className={`font-mono text-xs font-bold uppercase tracking-wider ${
+                  isCinema ? "text-amber-300" : "text-amber-700 dark:text-amber-300"
+                }`}
+              >
                 Session Paused · Mic Stopped
               </span>
-              <span className="font-mono text-[11px] text-navy/60 dark:text-[#829AB1]">
+              <span
+                className={`font-mono text-[11px] ${
+                  isCinema ? "text-slate-400" : "text-navy/60 dark:text-[#829AB1]"
+                }`}
+              >
                 Tap Resume whenever you&apos;re ready to continue
               </span>
             </div>
@@ -1086,44 +1201,70 @@ export function AudioControls({
                       : "bg-rose-600 animate-pulse"
                   }`}
                 />
-                <span className="font-mono text-sm font-bold text-navy dark:text-[#F0F4F8] tracking-wider">
+                <span
+                  className={`font-mono text-sm font-bold tracking-wider ${
+                    isCinema ? "text-white" : "text-navy dark:text-[#F0F4F8]"
+                  }`}
+                >
                   {speechDetected ? "CAPTURING VOICE" : "LISTENING TO YOU..."} ({formatTime(recordingSeconds)})
                 </span>
               </div>
 
               {silenceCountdown !== null && silenceCountdown > 0 ? (
                 <div className="flex items-center gap-2">
-                  <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800/60 rounded-full text-amber-900 dark:text-amber-200 font-mono text-xs font-semibold">
+                  <div
+                    className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full border font-mono text-xs font-semibold ${
+                      isCinema
+                        ? "bg-amber-500/15 border-amber-400/40 text-amber-200"
+                        : "bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-800/60 text-amber-900 dark:text-amber-200"
+                    }`}
+                  >
                     <span>Auto-sending in {silenceCountdown}s...</span>
                   </div>
                   <button
                     type="button"
                     onClick={handleMoreThinkingTime}
-                    className="px-2.5 py-1 bg-white dark:bg-[#101F33] border border-fog dark:border-[#2F4D73] rounded-full text-[11px] font-mono font-bold text-cobalt hover:bg-ice cursor-pointer"
+                    className={`px-2.5 py-1 rounded-full border text-[11px] font-mono font-bold cursor-pointer ${
+                      isCinema
+                        ? "bg-white/10 border-white/15 text-sky-300 hover:bg-white/15"
+                        : "bg-white dark:bg-[#101F33] border-fog dark:border-[#2F4D73] text-cobalt hover:bg-ice"
+                    }`}
                   >
                     +3s pause
                   </button>
                 </div>
               ) : (
-                <span className="font-mono text-[11px] text-navy/60 dark:text-[#829AB1]">
+                <span
+                  className={`font-mono text-[11px] ${
+                    isCinema ? "text-slate-400" : "text-navy/60 dark:text-[#829AB1]"
+                  }`}
+                >
                   Short pauses are ignored automatically · Tap ■ to submit manually
                 </span>
               )}
             </div>
           ) : isTranscribing ? (
-            <div className="flex items-center justify-center gap-2 text-amber-800 dark:text-amber-300">
-              <Loader2 className="w-4 h-4 animate-spin text-amber-600 dark:text-amber-400" />
+            <div
+              className={`flex items-center justify-center gap-2 ${
+                isCinema ? "text-amber-200" : "text-amber-800 dark:text-amber-300"
+              }`}
+            >
+              <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
               <span className="font-mono text-xs font-bold uppercase tracking-wider">
                 Finalizing speech transcript...
               </span>
             </div>
           ) : isPlayingSpeech || isGeneratingSpeech || isBusyProcessing ? (
             <div className="flex flex-col items-center gap-2">
-              <div className="flex items-center justify-center gap-2 text-cobalt dark:text-blue-300 font-mono text-xs font-bold uppercase tracking-wider">
+              <div
+                className={`flex items-center justify-center gap-2 font-mono text-xs font-bold uppercase tracking-wider ${
+                  isCinema ? "text-sky-300" : "text-cobalt dark:text-blue-300"
+                }`}
+              >
                 {isGeneratingSpeech || isBusyProcessing ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 ) : (
-                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
                 )}
                 <span>
                   {isGeneratingSpeech
@@ -1136,7 +1277,7 @@ export function AudioControls({
               <button
                 type="button"
                 onClick={startRecording}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-gap-orange text-white hover:bg-gap-orange/90 rounded-[6px] font-mono text-xs font-bold uppercase shadow-[0_2px_0_0_#C24E05] active:translate-y-[1px] active:shadow-none transition-all cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#FF6B1A] text-white hover:bg-[#FF6B1A]/90 rounded-[6px] font-mono text-xs font-bold uppercase shadow-[0_2px_0_0_#C24E05] active:translate-y-[1px] active:shadow-none transition-all cursor-pointer"
               >
                 <Hand className="w-3.5 h-3.5" />
                 Interrupt & Speak
@@ -1144,12 +1285,20 @@ export function AudioControls({
             </div>
           ) : (
             <div className="flex flex-col items-center gap-0.5">
-              <span className="font-heading text-sm font-bold text-navy dark:text-[#F0F4F8]">
+              <span
+                className={`font-heading text-sm font-bold ${
+                  isCinema ? "text-white" : "text-navy dark:text-[#F0F4F8]"
+                }`}
+              >
                 {derivedState === "INTERRUPTED"
                   ? "Interrupted · Ready for your thought"
                   : "Hands-Free Voice Active"}
               </span>
-              <span className="font-mono text-[11px] text-navy/50 dark:text-[#829AB1]">
+              <span
+                className={`font-mono text-[11px] ${
+                  isCinema ? "text-slate-400" : "text-navy/50 dark:text-[#829AB1]"
+                }`}
+              >
                 Speak naturally — auto-submits when you finish explaining
               </span>
             </div>
@@ -1158,11 +1307,21 @@ export function AudioControls({
 
         {/* Live Partial Transcript Preview (visual only; NEVER sent per chunk!) */}
         {(isRecording || isTranscribing) && liveTranscript && (
-          <div className="w-full px-3.5 py-2.5 bg-ice/70 dark:bg-[#101F33] border border-fog dark:border-[#1E3652] rounded-[8px] text-left">
-            <span className="font-mono text-[10px] uppercase font-bold text-cobalt block mb-1">
+          <div
+            className={`w-full px-3.5 py-2.5 rounded-[10px] border text-left ${
+              isCinema
+                ? "bg-white/[0.05] border-white/12 text-slate-100 backdrop-blur-md"
+                : "bg-ice/70 dark:bg-[#101F33] border-fog dark:border-[#1E3652]"
+            }`}
+          >
+            <span className="font-mono text-[10px] uppercase font-bold text-sky-400 block mb-1">
               LIVE TRANSCRIPT PREVIEW
             </span>
-            <p className="font-sans text-xs md:text-sm text-navy dark:text-[#F0F4F8] leading-relaxed">
+            <p
+              className={`font-sans text-xs md:text-sm leading-relaxed ${
+                isCinema ? "text-slate-100" : "text-navy dark:text-[#F0F4F8]"
+              }`}
+            >
               &ldquo;{liveTranscript}&rdquo;
             </p>
           </div>
@@ -1170,20 +1329,30 @@ export function AudioControls({
 
         {/* Live Audio Volume Visualizer + Manual Submit Button */}
         {isRecording && (
-          <div className="w-full flex items-center justify-between gap-3 px-3 py-2 bg-ice/70 dark:bg-[#101F33] border border-fog dark:border-[#1E3652] rounded-[8px]">
+          <div
+            className={`w-full flex items-center justify-between gap-3 px-3 py-2 rounded-[10px] border ${
+              isCinema
+                ? "bg-white/[0.05] border-white/12"
+                : "bg-ice/70 dark:bg-[#101F33] border-fog dark:border-[#1E3652]"
+            }`}
+          >
             <div className="flex items-center gap-1">
               {[0.35, 0.6, 0.85, 0.5, 0.95, 0.7, 0.9, 0.55, 0.4].map((factor, idx) => (
                 <span
                   key={idx}
                   className={`w-1 rounded-full transition-all duration-75 ${
                     speechDetected
-                      ? "bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.5)]"
-                      : "bg-cobalt/60 dark:bg-sky-400/60"
+                      ? "bg-emerald-400 shadow-[0_0_8px_rgba(16,185,129,0.65)]"
+                      : "bg-sky-400/70"
                   }`}
                   style={{ height: `${Math.max(5, volumeLevel * factor)}px` }}
                 />
               ))}
-              <span className="font-mono text-[11px] uppercase text-navy dark:text-[#F0F4F8] font-bold ml-1.5">
+              <span
+                className={`font-mono text-[11px] uppercase font-bold ml-1.5 ${
+                  isCinema ? "text-slate-100" : "text-navy dark:text-[#F0F4F8]"
+                }`}
+              >
                 {speechDetected ? "Speaking" : "Listening"}
               </span>
             </div>
@@ -1191,7 +1360,7 @@ export function AudioControls({
             <button
               type="button"
               onClick={() => stopRecording(true)}
-              className="px-3 py-1 bg-navy dark:bg-cobalt hover:bg-cobalt text-white font-mono text-[11px] font-bold uppercase rounded-[4px] transition-colors cursor-pointer"
+              className="px-3 py-1 bg-[#3A63FF] hover:bg-[#3A63FF]/90 text-white font-mono text-[11px] font-bold uppercase rounded-[6px] transition-colors cursor-pointer"
             >
               Submit Answer →
             </button>
@@ -1204,13 +1373,21 @@ export function AudioControls({
             <button
               type="button"
               onClick={cancelRecording}
-              className="inline-flex items-center gap-1 text-xs font-mono font-bold text-navy/50 dark:text-[#829AB1] hover:text-rose-600 dark:hover:text-rose-400 transition-colors cursor-pointer"
+              className={`inline-flex items-center gap-1 text-xs font-mono font-bold transition-colors cursor-pointer ${
+                isCinema
+                  ? "text-slate-400 hover:text-rose-400"
+                  : "text-navy/50 dark:text-[#829AB1] hover:text-rose-600 dark:hover:text-rose-400"
+              }`}
             >
               <X className="w-3.5 h-3.5" />
               Cancel recording
             </button>
           ) : (
-            <div className="text-[11px] font-mono text-navy/40 dark:text-[#829AB1]/70">
+            <div
+              className={`text-[11px] font-mono ${
+                isCinema ? "text-slate-400" : "text-navy/40 dark:text-[#829AB1]/70"
+              }`}
+            >
               Hands-Free VAD · Safe Pause &amp; Barge-In
             </div>
           )}
@@ -1220,10 +1397,14 @@ export function AudioControls({
               type="button"
               onClick={onSkipQuestion}
               disabled={isLocked || isPlayingSpeech || isGeneratingSpeech || isBusyProcessing}
-              className="inline-flex items-center gap-1.5 px-3 py-1 bg-ice dark:bg-[#101F33] hover:bg-fog/30 dark:hover:bg-[#162B47] text-navy/70 dark:text-[#F0F4F8]/70 hover:text-navy dark:hover:text-white text-xs font-mono font-bold rounded-[6px] border border-fog dark:border-[#1E3652] transition-colors disabled:opacity-40 cursor-pointer"
+              className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-mono font-bold rounded-[6px] border transition-colors disabled:opacity-40 cursor-pointer ${
+                isCinema
+                  ? "bg-white/[0.06] hover:bg-white/12 text-slate-200 border-white/15"
+                  : "bg-ice dark:bg-[#101F33] hover:bg-fog/30 dark:hover:bg-[#162B47] text-navy/70 dark:text-[#F0F4F8]/70 hover:text-navy dark:hover:text-white border-fog dark:border-[#1E3652]"
+              }`}
               title="Skip this question (counts as unanswered strike)"
             >
-              <FastForward className="w-3 h-3 text-gap-orange" />
+              <FastForward className="w-3 h-3 text-[#FF6B1A]" />
               Skip question
             </button>
           )}
@@ -1233,7 +1414,7 @@ export function AudioControls({
               type="button"
               onClick={onRequestTeacherHelp}
               disabled={isLocked || isBusyProcessing}
-              className="inline-flex items-center gap-1.5 px-3 py-1 bg-gap-orange/10 hover:bg-gap-orange/20 text-gap-orange text-xs font-mono font-bold rounded-[6px] border border-gap-orange/30 transition-colors disabled:opacity-40 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1 bg-[#FF6B1A]/15 hover:bg-[#FF6B1A]/25 text-[#FF8A47] text-xs font-mono font-bold rounded-[6px] border border-[#FF6B1A]/35 transition-colors disabled:opacity-40 cursor-pointer"
               title="Switch to Ms. Clara (Teacher) to clarify the current concept"
             >
               <Hand className="w-3 h-3" />

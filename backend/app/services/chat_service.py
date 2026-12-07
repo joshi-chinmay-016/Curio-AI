@@ -615,6 +615,8 @@ class ChatService:
         msg_cs = getattr(message_in, "code_switching", None)
         if isinstance(msg_cs, bool):
             context.session.code_switching = msg_cs
+        elif script_lang:
+            context.session.code_switching = True
 
         # 2b. Retrieve document context for RAG (if session is document-backed)
         source_context = self._retrieve_source_context(
@@ -960,7 +962,7 @@ class ChatService:
                 active_concept=decision.active_concept,
                 should_offer_termination=decision.should_offer_termination,
                 should_restore_interrupted_question=decision.should_restore_interrupted_question,
-                detected_language=detect_text_language(response.content) or context.session.language,
+                detected_language=detect_text_language(response.content) or detect_text_language(message_in.content) or context.session.language,
             ),
         )
 

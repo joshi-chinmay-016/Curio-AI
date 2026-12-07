@@ -16,12 +16,14 @@ export interface SpeechOptions {
   onBoundary?: (charIndex: number, charLength: number) => void;
 }
 
+export type TTSProviderType = "groq-orpheus" | "edge-tts" | "sarvam" | "elevenlabs" | "browser";
+
 export interface SpeechPlaybackState {
   activeMessageId: string | null;
   isLoading: boolean;
   isPlaying: boolean;
   isPaused: boolean;
-  provider?: "elevenlabs" | "browser" | null;
+  provider?: TTSProviderType | null;
   error?: string | null;
 }
 
